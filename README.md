@@ -38,11 +38,19 @@ Needs Node 22.13 or newer.
 APP_PASSWORD=your-password npm start
 ```
 
+## Users
+
+Log in with a username and password. The first admin is created from `APP_PASSWORD` the first time the app starts (username `admin`, or set `ADMIN_USERNAME`). After that you can remove `APP_PASSWORD`.
+
+- **Account** (in the menu): change your password, and turn on 2FA with an authenticator app (TOTP). With 2FA on, every login also asks for a 6-digit code.
+- **Users** (admins only, on the Account page): add users, reset their passwords and delete them. Each user only sees their own clients, tasks and time. Admins can't see other users' data either.
+
 ## Settings
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `APP_PASSWORD` | none | Login password. Without it, login is switched off, so set it. |
+| `APP_PASSWORD` | none | Password for the first admin. Needed on the first start only. |
+| `ADMIN_USERNAME` | `admin` | Username for the first admin |
 | `PORT` | `3000` | Port to listen on |
 | `DATA_DIR` | `./data` (`/data` in Docker) | Where the database lives |
 | `SESSION_SECRET` | generated | Signs login cookies. Generated once and saved in the data folder if not set. |
