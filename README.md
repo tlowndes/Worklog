@@ -1,0 +1,71 @@
+# Worklog
+
+A self-hosted time tracker for work across clients. Groups (like **WS** and **Freelance**) hold sub-clients, tasks sit on a kanban board, and one-tap timers log the time. Hours roll up from sub-clients into their group.
+
+- **Board:** To do → Doing → Done, with drag and drop, a client filter and live timers on cards
+- **Today (phone first):** big running timer, overdue tasks first, one-tap start
+- **Timers:** one runs at a time; starting a task stops the last one and moves the task to Doing
+- **Timesheet:** week-by-week entries with manual add, edit and delete
+- **Reminders:** due or follow-up dates per task, overdue in red, badge in the sidebar
+- **Stats:** week or month totals, hours per day by group, hours by client and sub-client, and earnings from hourly rates (sub-clients inherit their parent's rate)
+- **Export:** CSV of the selected week or month for invoices, plus a full JSON backup
+- **Light and dark mode**, password login, and installable to your phone's home screen
+
+No dependencies: Node 22's built-in SQLite, plain HTML/CSS/JS, no build step.
+
+## Run with Docker (Raspberry Pi or any server)
+
+```bash
+git clone https://github.com/tlowndes/Worklog.git
+cd Worklog
+cp .env.example .env        # then set APP_PASSWORD in .env
+docker compose up -d --build
+```
+
+Open `http://<pi-ip>:3000`. Your data lives in `./data/worklog.db`. Back that folder up.
+
+Update to a new version:
+
+```bash
+git pull && docker compose up -d --build
+```
+
+## Run without Docker
+
+Needs Node 22.13 or newer.
+
+```bash
+APP_PASSWORD=your-password npm start
+```
+
+## Settings
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `APP_PASSWORD` | none | Login password. Without it, login is switched off, so set it. |
+| `PORT` | `3000` | Port to listen on |
+| `DATA_DIR` | `./data` (`/data` in Docker) | Where the database lives |
+| `SESSION_SECRET` | generated | Signs login cookies. Generated once and saved in the data folder if not set. |
+| `TZ` | `Europe/London` (compose) | Server time zone |
+
+## Reaching it from outside your home
+
+Keep it on your home network, or put it behind something like Tailscale or a Cloudflare Tunnel rather than opening a port. If you use a reverse proxy with HTTPS, it should pass `X-Forwarded-Proto` so the login cookie is marked secure.
+
+## Using it
+
+1. Go to **Clients**. WS and Freelance are already there. Add sub-clients under each, and set hourly rates where you bill.
+2. Add tasks with **New task**, pick the client, and add a due or follow-up date if needed.
+3. Press play on a task to start the timer. Press Stop when you're done, or start another task to switch.
+4. Forgot to start the timer? Use **Timesheet → Add time**.
+5. At the end of the week or month, open **Stats** and use **Export CSV** for invoicing.
+
+On a phone, open the site in Safari or Chrome and choose **Add to Home Screen**.
+
+## Development
+
+```bash
+npm test     # API tests against a temporary database
+```
+
+Code layout: `server.js` (API and static files), `public/` (front end), `test/` (Node test runner).

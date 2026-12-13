@@ -1,0 +1,12 @@
+services:
+  worklog:
+    build: .
+    container_name: worklog
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - APP_PASSWORD=${APP_PASSWORD:?Set APP_PASSWORD in .env}
+      - TZ=Europe/London
+    volumes:
+      - ./data:/data
