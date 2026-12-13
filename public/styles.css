@@ -183,3 +183,13 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
   .bar-row .name { width: 110px; }
   .kpi .value { font-size: 26px; }
 }
+
+/* Account and users */
+.acct-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); margin-top: 16px; }
+.acct-panel { background: var(--card); border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--shadow); }
+.acct-panel h2 { font: 600 18px var(--display); }
+.acct-grid + .acct-panel, .acct-panel + .acct-panel { margin-top: 16px; }
+.inline-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.inline-form .input { flex: 1 1 140px; min-width: 0; }
+.user-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; }
+.user-list li { flex-wrap: wrap; }

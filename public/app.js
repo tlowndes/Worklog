@@ -76,7 +76,7 @@ function clientOptions(selected, { exclude = [], allowNone = true, noneLabel = '
 // ---------- API ----------
 async function call(method, url, body) {
   const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
-  if (res.status === 401 && url !== '/api/login') { S.authed = false; render(); throw new Error('Not logged in'); }
+  if (res.status === 401 && !url.startsWith('/api/login')) { S.authed = false; render(); throw new Error('Not logged in'); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Something went wrong');
   return data;
@@ -85,7 +85,9 @@ async function refresh(needFrom) {
   const want = needFrom ?? S.entriesFrom ?? addDays(startOfWeek(), -7).getTime();
   const from = Math.min(want, S.entriesFrom ?? want);
   const [st, entries] = await Promise.all([call('GET', '/api/state'), call('GET', `/api/entries?from=${from}`)]);
-  Object.assign(S, { clients: st.clients, tasks: st.tasks, running: st.running, entries, entriesFrom: from, _fetchedAt: nowTs() });
+  const me = await call('GET', '/api/me');
+  const users = me.is_admin ? await call('GET', '/api/users') : [];
+  Object.assign(S, { me, users, clients: st.clients, tasks: st.tasks, running: st.running, entries, entriesFrom: from, _fetchedAt: nowTs() });
   render();
 }
 let pendingFrom = null;
@@ -136,7 +138,7 @@ function toggleTheme() {
 const themeBtn = () => { const dark = document.documentElement.dataset.theme === 'dark'; return `<button class="icon-btn" data-act="theme" aria-label="Switch to ${dark ? 'light' : 'dark'} mode" title="Switch to ${dark ? 'light' : 'dark'} mode">${dark ? ICON.sun : ICON.moon}</button>`; };
 
 // ---------- Routing ----------
-const VIEWS = ['today', 'board', 'timesheet', 'stats', 'reminders', 'clients'];
+const VIEWS = ['today', 'board', 'timesheet', 'stats', 'reminders', 'clients', 'account'];
 function currentView() { const v = location.hash.replace(/^#\/?/, ''); return VIEWS.includes(v) ? v : isPhone() ? 'today' : 'board'; }
 window.addEventListener('hashchange', () => render());
 
@@ -145,7 +147,7 @@ function render() {
   if (!S.authed) { root.innerHTML = loginView(); root.querySelector('input')?.focus(); return; }
   const view = currentView();
   const weekFrom = startOfWeek().getTime();
-  const content = { today: todayView, board: boardView, timesheet: timesheetView, stats: statsView, reminders: remindersView, clients: clientsView }[view]();
+  const content = { today: todayView, board: boardView, timesheet: timesheetView, stats: statsView, reminders: remindersView, clients: clientsView, account: accountView }[view]();
   const active = document.activeElement?.dataset?.focusKey;
   root.innerHTML = `
   <div class="app">
@@ -181,7 +183,7 @@ function sidebar(view, weekFrom) {
     <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
     <nav class="nav" aria-label="Main">
       ${link('board', 'Board')}${link('today', 'Today')}${link('timesheet', 'Timesheet')}${link('stats', 'Stats')}
-      ${link('reminders', '<span>Reminders</span>', n ? `<span class="badge">${n}</span>` : '')}${link('clients', 'Clients')}
+      ${link('reminders', '<span>Reminders</span>', n ? `<span class="badge">${n}</span>` : '')}${link('clients', 'Clients')}${link('account', 'Account')}
     </nav>
     <div>
       <div class="side-head"><span>This week</span><button class="icon-btn sm" data-act="new-client" aria-label="Add client">${ICON.plus}</button></div>
@@ -192,7 +194,7 @@ function sidebar(view, weekFrom) {
 }
 function tabs(view) {
   const t = (v, label, icon) => `<a href="#/${v}" class="${view === v ? 'on' : ''}"${view === v ? ' aria-current="page"' : ''}>${icon}${label}</a>`;
-  return `<nav class="tabs" aria-label="Main">${t('today', 'Today', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('stats', 'Stats', ICON.tabStats)}${t('clients', 'Clients', ICON.tabClients)}</nav>`;
+  return `<nav class="tabs" aria-label="Main">${t('today', 'Today', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('stats', 'Stats', ICON.tabStats)}${t('clients', 'Clients', ICON.tabClients)}${t('account', 'Account', ICON.tabClients)}</nav>`;
 }
 function timerBar() {
   const t = taskById(S.running.task_id);
@@ -466,10 +468,52 @@ function modalView() {
 function openModal(kind, id, preset) { S.modal = { kind, id: id ? Number(id) : null, preset }; render(); setTimeout(() => root.querySelector('.modal input:not([type=checkbox]), .modal select')?.focus(), 0); }
 function closeModal() { S.modal = null; render(); }
 
+// --- Account ---
+function accountView() {
+  const me = S.me || {};
+  const pwForm = `<form class="acct-panel" data-form="password">
+    <h2>Password</h2>
+    <label class="field"><span>Current password</span><input class="input" type="password" name="current" autocomplete="current-password" required></label>
+    <label class="field"><span>New password (8+ characters)</span><input class="input" type="password" name="next" autocomplete="new-password" minlength="8" required></label>
+    <div class="modal-foot"><button class="btn primary">Change password</button></div></form>`;
+  let tfa;
+  if (me.totp_enabled) {
+    tfa = `<form class="acct-panel" data-form="2fa-disable"><h2>Two-step login</h2><p class="muted">On. Enter your password to turn it off.</p>
+      <label class="field"><span>Password</span><input class="input" type="password" name="password" autocomplete="current-password" required></label>
+      <div class="modal-foot"><button class="btn danger">Turn off 2FA</button></div></form>`;
+  } else if (S.twofaSetup) {
+    tfa = `<form class="acct-panel" data-form="2fa-enable"><h2>Two-step login</h2>
+      <p>In your authenticator app, add an account with this key:</p>
+      <p class="num" style="word-break:break-all;font-weight:700">${esc(S.twofaSetup.secret)}</p>
+      <label class="field"><span>6-digit code from the app</span><input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+      <div class="modal-foot"><button class="btn primary">Turn on 2FA</button></div></form>`;
+  } else {
+    tfa = `<div class="acct-panel"><h2>Two-step login</h2><p class="muted">Off. Add an authenticator app code to every login.</p>
+      <div class="modal-foot"><button class="btn primary" data-act="2fa-setup">Set up 2FA</button></div></div>`;
+  }
+  const users = S.users || [];
+  const adminPanel = me.is_admin ? `<div class="acct-panel"><h2>Users</h2>
+    <ul class="user-list">${users.map((u) => `<li class="row-item">
+      <span class="grow">${esc(u.username)}${u.is_admin ? ' <span class="muted">(admin)</span>' : ''}${u.totp_enabled ? ' <span class="muted">· 2FA on</span>' : ''}</span>
+      ${u.id === me.id ? '' : `<form class="inline-form" data-form="reset-user" data-id="${u.id}"><input class="input" type="password" name="password" placeholder="New password" minlength="8" required><button class="btn sm">Reset</button></form>
+      <button class="btn sm danger" data-act="delete-user" data-id="${u.id}">Delete</button>`}</li>`).join('')}</ul>
+    <form class="inline-form" data-form="new-user"><input class="input" name="username" placeholder="Username" required pattern="[A-Za-z0-9_.\\-]{2,40}"><input class="input" type="password" name="password" placeholder="Password (8+)" minlength="8" required><button class="btn primary">Add user</button></form>
+  </div>` : '';
+  return `<div class="page-head"><div><h1>Account</h1><div class="sub">Signed in as ${esc(me.username || '')}</div></div></div>
+    <div class="acct-grid">${pwForm}${tfa}</div>${adminPanel}`;
+}
+
 // --- Login ---
 function loginView() {
+  if (S.pending2fa) return `<div class="login"><form data-form="login2fa">
+    <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
+    <p class="muted">Enter the 6-digit code from your authenticator app.</p>
+    <label class="field"><span>Code</span><input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+    <div class="error" role="alert"></div>
+    <button class="btn primary">Check code</button></form></div>`;
   return `<div class="login"><form data-form="login">
     <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
+    <label class="field"><span>Username</span><input class="input" name="username" autocomplete="username" required></label>
     <label class="field"><span>Password</span><input class="input" type="password" name="password" autocomplete="current-password" required></label>
     <div class="error" role="alert"></div>
     <button class="btn primary">Log in</button></form></div>`;
@@ -500,7 +544,9 @@ root.addEventListener('click', async (ev) => {
     case 'sheet-prev': S.sheetOffset--; return render();
     case 'sheet-next': S.sheetOffset = Math.min(0, S.sheetOffset + 1); return render();
     case 'export': return exportCsv();
-    case 'logout': await call('POST', '/api/logout').catch(() => {}); S.authed = false; return render();
+    case 'logout': await call('POST', '/api/logout').catch(() => {}); Object.assign(S, { authed: false, pending2fa: false, twofaSetup: null, me: null, users: null }); return render();
+    case '2fa-setup': return act(call('POST', '/api/me/2fa/setup').then((r) => { S.twofaSetup = r; }));
+    case 'delete-user': if (confirm('Delete this user and all their clients, tasks and time?')) return act(call('DELETE', `/api/users/${el.dataset.id}`), 'User deleted'); return;
     case 'delete-task': if (confirm('Delete this task and all its logged time?')) { const id = S.modal.id; S.modal = null; return act(call('DELETE', `/api/tasks/${id}`), 'Task deleted'); } return;
     case 'delete-client': if (confirm('Delete this client and its sub-clients? Their tasks stay, with no client.')) { const id = S.modal.id; S.modal = null; if (S.filter === String(id)) S.filter = ''; return act(call('DELETE', `/api/clients/${id}`), 'Client deleted'); } return;
     case 'delete-entry': if (confirm('Delete this time entry?')) { const id = S.modal.id; S.modal = null; return act(call('DELETE', `/api/entries/${id}`), 'Entry deleted'); } return;
@@ -518,9 +564,20 @@ root.addEventListener('submit', async (ev) => {
   const form = ev.target, kind = form.dataset.form, f = Object.fromEntries(new FormData(form));
   try {
     if (kind === 'login') {
-      try { await call('POST', '/api/login', { password: f.password }); } catch (e) { form.querySelector('.error').textContent = e.message; return; }
+      let r;
+      try { r = await call('POST', '/api/login', { username: f.username, password: f.password }); } catch (e) { form.querySelector('.error').textContent = e.message; return; }
+      if (r.totp) { S.pending2fa = true; return render(); }
       S.authed = true; await refresh(); return;
     }
+    if (kind === 'login2fa') {
+      try { await call('POST', '/api/login/2fa', { code: f.code }); } catch (e) { form.querySelector('.error').textContent = e.message; return; }
+      S.pending2fa = false; S.authed = true; await refresh(); return;
+    }
+    if (kind === 'password') { form.reset(); return act(call('POST', '/api/me/password', { current: f.current, next: f.next }), 'Password changed'); }
+    if (kind === '2fa-enable') return act(call('POST', '/api/me/2fa/enable', { code: f.code }).then(() => { S.twofaSetup = null; }), 'Two-step login is on');
+    if (kind === '2fa-disable') return act(call('POST', '/api/me/2fa/disable', { password: f.password }), 'Two-step login is off');
+    if (kind === 'new-user') { form.reset(); return act(call('POST', '/api/users', { username: f.username, password: f.password }), 'User added'); }
+    if (kind === 'reset-user') { form.reset(); return act(call('POST', `/api/users/${form.dataset.id}/reset`, { password: f.password }), 'Password reset'); }
     if (kind === 'task') {
       const body = { title: f.title, client_id: f.client_id || null, status: f.status, due_date: f.due_date || null, notes: f.notes };
       const id = S.modal.id; S.modal = null;
@@ -578,8 +635,8 @@ setInterval(() => {
 }, 1000);
 
 // Keep phone and laptop in sync.
-setInterval(() => { if (S.authed && !S.modal && document.visibilityState === 'visible') refresh().catch(() => {}); }, 30000);
-document.addEventListener('visibilitychange', () => { if (S.authed && !S.modal && document.visibilityState === 'visible') refresh().catch(() => {}); });
+setInterval(() => { if (S.authed && !S.modal && currentView() !== 'account' && document.visibilityState === 'visible') refresh().catch(() => {}); }, 30000);
+document.addEventListener('visibilitychange', () => { if (S.authed && !S.modal && currentView() !== 'account' && document.visibilityState === 'visible') refresh().catch(() => {}); });
 matchMedia('(max-width: 900px)').addEventListener('change', () => render());
 
 // ---------- Boot ----------

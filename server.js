@@ -8,10 +8,13 @@ const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const PASSWORD = process.env.APP_PASSWORD || '';
+const PASSWORD = process.env.APP_PASSWORD || '';          // password for the first admin, used once
+const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim();
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE = 'worklog_session';
+const PENDING = 'worklog_2fa';
 const SESSION_DAYS = 30;
+const MIN_PASSWORD = 8;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -24,15 +27,23 @@ const SECRET = process.env.SESSION_SECRET || (() => {
   return s;
 })();
 
-if (!PASSWORD) console.warn('[worklog] APP_PASSWORD is not set — login is disabled. Set it before exposing this beyond your network.');
-
 // ---------- Database ----------
 const db = new DatabaseSync(path.join(DATA_DIR, 'worklog.db'));
 db.exec(`
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  totp_secret TEXT,
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS clients (
   id INTEGER PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   parent_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
   color TEXT,
@@ -42,6 +53,7 @@ CREATE TABLE IF NOT EXISTS clients (
 );
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
   status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done')),
@@ -62,34 +74,132 @@ CREATE INDEX IF NOT EXISTS idx_entries_start ON entries(start_ts);
 CREATE INDEX IF NOT EXISTS idx_entries_task ON entries(task_id);
 `);
 
-// Seed the two top-level groups on first run.
-if (db.prepare('SELECT COUNT(*) AS n FROM clients').get().n === 0) {
-  const ins = db.prepare('INSERT INTO clients (name, parent_id, color, created_at) VALUES (?, NULL, ?, ?)');
-  ins.run('WS', '#0F766E', Date.now());
-  ins.run('Freelance', '#C2410C', Date.now());
+// Upgrade databases made before multi-user: add user_id to clients and tasks.
+for (const t of ['clients', 'tasks']) {
+  const cols = db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  if (!cols.includes('user_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE`);
+}
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id);
+`);
+
+// ---------- Passwords and 2FA ----------
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(pw, salt, 64);
+  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+function verifyPassword(pw, stored) {
+  if (!stored) return false;
+  const [alg, saltHex, hashHex] = stored.split('$');
+  if (alg !== 'scrypt' || !saltHex || !hashHex) return false;
+  const want = Buffer.from(hashHex, 'hex');
+  const got = crypto.scryptSync(String(pw), Buffer.from(saltHex, 'hex'), want.length);
+  return crypto.timingSafeEqual(got, want);
 }
 
-const now = () => Date.now();
-const plain = (rows) => rows.map((r) => ({ ...r }));
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function b32encode(buf) {
+  let bits = 0, value = 0, out = '';
+  for (const b of buf) {
+    value = ((value << 8) | b) & 0xffffff;
+    bits += 8;
+    while (bits >= 5) { out += B32[(value >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+function b32decode(s) {
+  let bits = 0, value = 0;
+  const out = [];
+  for (const c of String(s).toUpperCase().replace(/=+$/, '')) {
+    const i = B32.indexOf(c);
+    if (i < 0) continue;
+    value = ((value << 5) | i) & 0xffffff;
+    bits += 5;
+    if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  return Buffer.from(out);
+}
+function hotp(key, counter) {
+  const c = Buffer.alloc(8);
+  c.writeBigUInt64BE(BigInt(counter));
+  const h = crypto.createHmac('sha1', key).update(c).digest();
+  const o = h[h.length - 1] & 15;
+  const code = (((h[o] & 127) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1e6;
+  return String(code).padStart(6, '0');
+}
+function totpCheck(secretB32, code) {
+  if (!secretB32) return false;
+  const key = b32decode(secretB32);
+  const step = Math.floor(Date.now() / 30000);
+  const c = String(code || '').replace(/\s/g, '');
+  return [-1, 0, 1].some((d) => hotp(key, step + d) === c);
+}
+const newTotpSecret = () => b32encode(crypto.randomBytes(20));
+
+// ---------- Users ----------
+function seedGroups(uid) {
+  if (db.prepare('SELECT COUNT(*) AS n FROM clients WHERE user_id = ?').get(uid).n > 0) return;
+  const ins = db.prepare('INSERT INTO clients (user_id, name, parent_id, color, created_at) VALUES (?, ?, NULL, ?, ?)');
+  ins.run(uid, 'WS', '#0F766E', Date.now());
+  ins.run(uid, 'Freelance', '#C2410C', Date.now());
+}
+function createUser(username, password, isAdmin) {
+  const r = db.prepare('INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?)')
+    .run(username, hashPassword(password), isAdmin ? 1 : 0, Date.now());
+  const uid = Number(r.lastInsertRowid);
+  seedGroups(uid);
+  return uid;
+}
+const userCount = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+if (userCount === 0 && PASSWORD) {
+  const adminId = createUser(ADMIN_USERNAME, PASSWORD, true);
+  // Existing data from the single-password version belongs to the first admin.
+  db.prepare('UPDATE clients SET user_id = ? WHERE user_id IS NULL').run(adminId);
+  db.prepare('UPDATE tasks SET user_id = ? WHERE user_id IS NULL').run(adminId);
+  console.log(`[worklog] created admin "${ADMIN_USERNAME}" from APP_PASSWORD. You can remove APP_PASSWORD now.`);
+}
+if (userCount === 0 && !PASSWORD) console.warn('[worklog] No users yet and APP_PASSWORD is not set, so nobody can log in. Set APP_PASSWORD and restart.');
+
+const publicUser = (u) => ({ id: u.id, username: u.username, is_admin: !!u.is_admin, totp_enabled: !!u.totp_enabled });
 
 // ---------- Auth ----------
-const sign = (exp) => `${exp}.${crypto.createHmac('sha256', SECRET).update(String(exp)).digest('hex')}`;
-function validSession(req) {
-  if (!PASSWORD) return true;
-  const raw = (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(COOKIE + '='));
-  if (!raw) return false;
-  const token = decodeURIComponent(raw.slice(COOKIE.length + 1));
-  const [exp] = token.split('.');
-  if (!exp || Number(exp) < now()) return false;
-  const good = sign(exp);
-  return token.length === good.length && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(good));
+const sign = (s) => crypto.createHmac('sha256', SECRET).update(s).digest('hex');
+const makeToken = (parts) => { const body = parts.join('.'); return `${body}.${sign(body)}`; };
+function readToken(raw) {
+  if (!raw) return null;
+  const token = decodeURIComponent(raw);
+  const i = token.lastIndexOf('.');
+  if (i < 0) return null;
+  const body = token.slice(0, i), sig = token.slice(i + 1), good = sign(body);
+  if (sig.length !== good.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(good))) return null;
+  return body.split('.');
 }
-function passwordMatches(input) {
-  const a = crypto.createHash('sha256').update(String(input)).digest();
-  const b = crypto.createHash('sha256').update(PASSWORD).digest();
-  return crypto.timingSafeEqual(a, b);
+function cookieValue(req, name) {
+  const c = (req.headers.cookie || '').split(';').map((s) => s.trim()).find((s) => s.startsWith(name + '='));
+  return c ? c.slice(name.length + 1) : null;
 }
+function currentUser(req) {
+  const parts = readToken(cookieValue(req, COOKIE));
+  if (!parts || parts.length !== 2 || !(Number(parts[1]) > now())) return null;
+  return db.prepare('SELECT * FROM users WHERE id = ?').get(Number(parts[0])) || null;
+}
+const isSecure = (req) => (req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '');
+const sessionCookie = (req, uid) =>
+  `${COOKIE}=${makeToken([uid, now() + SESSION_DAYS * 864e5])}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${isSecure(req)}`;
+const clearCookie = (req, name) => `${name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${isSecure(req)}`;
+
 const failedLogins = new Map(); // ip -> { count, until }
+function throttle(ip) {
+  const f = failedLogins.get(ip);
+  if (f && f.until > now()) throw new HttpError(429, 'Too many attempts. Try again in a minute.');
+}
+function recordFail(ip) {
+  const count = (failedLogins.get(ip)?.count || 0) + 1;
+  failedLogins.set(ip, { count, until: count >= 5 ? now() + 60e3 : 0 });
+}
 
 // ---------- Helpers ----------
 function send(res, status, body, headers = {}) {
@@ -111,89 +221,180 @@ function readBody(req) {
 }
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const need = (cond, msg) => { if (!cond) throw new HttpError(400, msg); };
+const now = () => Date.now();
 const cleanText = (v, max = 500) => (v == null ? null : String(v).trim().slice(0, max) || null);
 const cleanDate = (v) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
 const cleanColor = (v) => (v && /^#[0-9a-fA-F]{6}$/.test(v) ? v : null);
+const plain = (rows) => rows.map((r) => ({ ...r }));
 
-// ---------- Data access ----------
-function getState() {
-  const clients = plain(db.prepare('SELECT * FROM clients ORDER BY parent_id IS NOT NULL, name COLLATE NOCASE').all());
+// ---------- Data access (always scoped to the signed-in user) ----------
+const clientOwned = (id, uid) => !!db.prepare('SELECT 1 FROM clients WHERE id = ? AND user_id = ?').get(id, uid);
+const taskOwned = (id, uid) => !!db.prepare('SELECT 1 FROM tasks WHERE id = ? AND user_id = ?').get(id, uid);
+const entryOwned = (id, uid) => db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE e.id = ? AND t.user_id = ?').get(id, uid);
+
+function getState(uid) {
+  const clients = plain(db.prepare('SELECT * FROM clients WHERE user_id = ? ORDER BY parent_id IS NOT NULL, name COLLATE NOCASE').all(uid));
   const tasks = plain(db.prepare(`
     SELECT t.*, COALESCE(SUM(COALESCE(e.end_ts, ?) - e.start_ts), 0) / 1000 AS seconds
     FROM tasks t LEFT JOIN entries e ON e.task_id = t.id
-    GROUP BY t.id ORDER BY t.position, t.id`).all(now()));
-  const running = db.prepare('SELECT * FROM entries WHERE end_ts IS NULL ORDER BY start_ts DESC LIMIT 1').get();
+    WHERE t.user_id = ?
+    GROUP BY t.id ORDER BY t.position, t.id`).all(now(), uid));
+  const running = db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ? AND e.end_ts IS NULL ORDER BY e.start_ts DESC LIMIT 1').get(uid);
   return { clients, tasks, running: running ? { ...running } : null, serverTime: now() };
 }
-function stopRunning(at = now()) {
-  db.prepare('UPDATE entries SET end_ts = ? WHERE end_ts IS NULL').run(at);
+function stopRunning(uid, at = now()) {
+  db.prepare('UPDATE entries SET end_ts = ? WHERE end_ts IS NULL AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)').run(at, uid);
 }
-function clientExists(id) { return !!db.prepare('SELECT 1 FROM clients WHERE id = ?').get(id); }
-function taskExists(id) { return !!db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(id); }
 
 // ---------- Routes ----------
 async function api(req, res, url) {
   const m = req.method;
   const p = url.pathname;
+  const ip = req.socket.remoteAddress;
   let mm;
 
+  // Login step 1: username and password
   if (p === '/api/login' && m === 'POST') {
-    const ip = req.socket.remoteAddress;
-    const f = failedLogins.get(ip);
-    if (f && f.until > now()) throw new HttpError(429, 'Too many attempts. Try again in a minute.');
-    const { password } = await readBody(req);
-    if (!PASSWORD || passwordMatches(password || '')) {
-      failedLogins.delete(ip);
-      const exp = now() + SESSION_DAYS * 864e5;
-      const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-      return send(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=${encodeURIComponent(sign(exp))}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}` });
+    throttle(ip);
+    const b = await readBody(req);
+    const u = db.prepare('SELECT * FROM users WHERE username = ?').get(String(b.username || '').trim());
+    if (!u || !verifyPassword(String(b.password || ''), u.password_hash)) {
+      recordFail(ip);
+      throw new HttpError(401, 'Wrong username or password');
     }
-    const count = (f?.count || 0) + 1;
-    failedLogins.set(ip, { count, until: count >= 5 ? now() + 60e3 : 0 });
-    throw new HttpError(401, 'Wrong password');
+    failedLogins.delete(ip);
+    if (u.totp_enabled) {
+      const pending = makeToken(['2fa', u.id, now() + 5 * 60e3]);
+      return send(res, 200, { totp: true }, { 'Set-Cookie': `${PENDING}=${encodeURIComponent(pending)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=300${isSecure(req)}` });
+    }
+    return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, u.id) });
+  }
+  // Login step 2: 2FA code
+  if (p === '/api/login/2fa' && m === 'POST') {
+    throttle(ip);
+    const parts = readToken(cookieValue(req, PENDING));
+    if (!parts || parts.length !== 3 || parts[0] !== '2fa' || !(Number(parts[2]) > now())) throw new HttpError(401, 'Log in again');
+    const b = await readBody(req);
+    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(parts[1]));
+    if (!u || !u.totp_enabled || !totpCheck(u.totp_secret, b.code)) {
+      recordFail(ip);
+      throw new HttpError(401, 'Wrong code');
+    }
+    failedLogins.delete(ip);
+    return send(res, 200, { ok: true }, { 'Set-Cookie': [sessionCookie(req, u.id), clearCookie(req, PENDING)] });
   }
   if (p === '/api/logout' && m === 'POST') {
-    return send(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0` });
+    return send(res, 200, { ok: true }, { 'Set-Cookie': [clearCookie(req, COOKIE), clearCookie(req, PENDING)] });
   }
-  if (p === '/api/session' && m === 'GET') return send(res, 200, { authed: validSession(req), passwordSet: !!PASSWORD });
+  if (p === '/api/session' && m === 'GET') {
+    const u = currentUser(req);
+    return send(res, 200, { authed: !!u, passwordSet: !!PASSWORD, user: u ? publicUser(u) : null });
+  }
 
-  if (!validSession(req)) throw new HttpError(401, 'Not logged in');
+  const user = currentUser(req);
+  if (!user) throw new HttpError(401, 'Not logged in');
+  const uid = user.id;
 
-  if (p === '/api/state' && m === 'GET') return send(res, 200, getState());
+  // Own account
+  if (p === '/api/me' && m === 'GET') return send(res, 200, publicUser(user));
+  if (p === '/api/me/password' && m === 'POST') {
+    const b = await readBody(req);
+    need(verifyPassword(String(b.current || ''), user.password_hash), 'Current password is wrong');
+    need(String(b.next || '').length >= MIN_PASSWORD, `New password must be at least ${MIN_PASSWORD} characters`);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(b.next)), uid);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/me/2fa/setup' && m === 'POST') {
+    const secret = newTotpSecret();
+    db.prepare('UPDATE users SET totp_secret = ?, totp_enabled = 0 WHERE id = ?').run(secret, uid);
+    const uri = `otpauth://totp/Worklog:${encodeURIComponent(user.username)}?secret=${secret}&issuer=Worklog`;
+    return send(res, 200, { secret, uri });
+  }
+  if (p === '/api/me/2fa/enable' && m === 'POST') {
+    const b = await readBody(req);
+    const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(uid);
+    need(fresh.totp_secret, 'Start 2FA setup first');
+    need(totpCheck(fresh.totp_secret, b.code), 'That code did not match. Check the time on your phone and try again');
+    db.prepare('UPDATE users SET totp_enabled = 1 WHERE id = ?').run(uid);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/me/2fa/disable' && m === 'POST') {
+    const b = await readBody(req);
+    need(verifyPassword(String(b.password || ''), user.password_hash), 'Password is wrong');
+    db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?').run(uid);
+    return send(res, 200, { ok: true });
+  }
+
+  // Admin: users
+  const requireAdmin = () => { if (!user.is_admin) throw new HttpError(403, 'Admins only'); };
+  if (p === '/api/users' && m === 'GET') {
+    requireAdmin();
+    const rows = db.prepare('SELECT * FROM users ORDER BY id').all().map(publicUser);
+    return send(res, 200, rows);
+  }
+  if (p === '/api/users' && m === 'POST') {
+    requireAdmin();
+    const b = await readBody(req);
+    const username = String(b.username || '').trim();
+    need(/^[a-zA-Z0-9_.-]{2,40}$/.test(username), 'Username: 2 to 40 letters, numbers, dots, dashes or underscores');
+    need(String(b.password || '').length >= MIN_PASSWORD, `Password must be at least ${MIN_PASSWORD} characters`);
+    need(!db.prepare('SELECT 1 FROM users WHERE username = ?').get(username), 'That username is taken');
+    const id = createUser(username, String(b.password), false);
+    return send(res, 201, { id });
+  }
+  if ((mm = p.match(/^\/api\/users\/(\d+)(\/reset)?$/))) {
+    requireAdmin();
+    const id = Number(mm[1]);
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    need(target, 'User not found');
+    if (mm[2] && m === 'POST') {
+      const b = await readBody(req);
+      need(String(b.password || '').length >= MIN_PASSWORD, `Password must be at least ${MIN_PASSWORD} characters`);
+      db.prepare('UPDATE users SET password_hash = ?, totp_enabled = 0, totp_secret = NULL WHERE id = ?').run(hashPassword(String(b.password)), id);
+      return send(res, 200, { ok: true });
+    }
+    if (!mm[2] && m === 'DELETE') {
+      need(id !== uid, 'You cannot delete your own account');
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  if (p === '/api/state' && m === 'GET') return send(res, 200, getState(uid));
 
   // Clients
   if (p === '/api/clients' && m === 'POST') {
     const b = await readBody(req);
     const name = cleanText(b.name, 100); need(name, 'Name is required');
     const parent = b.parent_id ? Number(b.parent_id) : null;
-    if (parent) need(clientExists(parent), 'Parent client not found');
-    const r = db.prepare('INSERT INTO clients (name, parent_id, color, rate, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(name, parent, cleanColor(b.color), b.rate === '' || b.rate == null ? null : Number(b.rate), now());
+    if (parent) need(clientOwned(parent, uid), 'Parent client not found');
+    const r = db.prepare('INSERT INTO clients (user_id, name, parent_id, color, rate, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(uid, name, parent, cleanColor(b.color), b.rate === '' || b.rate == null ? null : Number(b.rate), now());
     return send(res, 201, { id: Number(r.lastInsertRowid) });
   }
   if ((mm = p.match(/^\/api\/clients\/(\d+)$/))) {
     const id = Number(mm[1]);
-    need(clientExists(id), 'Client not found');
+    need(clientOwned(id, uid), 'Client not found');
     if (m === 'PATCH') {
       const b = await readBody(req);
       const cur = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
-      let parent = 'parent_id' in b ? (b.parent_id ? Number(b.parent_id) : null) : cur.parent_id;
+      const parent = 'parent_id' in b ? (b.parent_id ? Number(b.parent_id) : null) : cur.parent_id;
       if (parent) {
-        need(parent !== id && clientExists(parent), 'Invalid parent');
+        need(parent !== id && clientOwned(parent, uid), 'Invalid parent');
         // prevent cycles
         let walk = parent;
         while (walk) { need(walk !== id, 'A client cannot sit under its own sub-client'); walk = db.prepare('SELECT parent_id FROM clients WHERE id = ?').get(walk)?.parent_id; }
       }
-      db.prepare('UPDATE clients SET name = ?, parent_id = ?, color = ?, rate = ?, archived = ? WHERE id = ?').run(
+      db.prepare('UPDATE clients SET name = ?, parent_id = ?, color = ?, rate = ?, archived = ? WHERE id = ? AND user_id = ?').run(
         'name' in b ? (cleanText(b.name, 100) || cur.name) : cur.name,
         parent,
         'color' in b ? cleanColor(b.color) : cur.color,
         'rate' in b ? (b.rate === '' || b.rate == null ? null : Number(b.rate)) : cur.rate,
         'archived' in b ? (b.archived ? 1 : 0) : cur.archived,
-        id);
+        id, uid);
       return send(res, 200, { ok: true });
     }
-    if (m === 'DELETE') { db.prepare('DELETE FROM clients WHERE id = ?').run(id); return send(res, 200, { ok: true }); }
+    if (m === 'DELETE') { db.prepare('DELETE FROM clients WHERE id = ? AND user_id = ?').run(id, uid); return send(res, 200, { ok: true }); }
   }
 
   // Tasks
@@ -201,59 +402,60 @@ async function api(req, res, url) {
     const b = await readBody(req);
     const title = cleanText(b.title, 200); need(title, 'Title is required');
     const client = b.client_id ? Number(b.client_id) : null;
-    if (client) need(clientExists(client), 'Client not found');
+    if (client) need(clientOwned(client, uid), 'Client not found');
     const status = ['todo', 'doing', 'done'].includes(b.status) ? b.status : 'todo';
-    const pos = (db.prepare('SELECT MAX(position) AS p FROM tasks WHERE status = ?').get(status).p || 0) + 1;
-    const r = db.prepare('INSERT INTO tasks (title, client_id, status, due_date, notes, position, created_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(title, client, status, cleanDate(b.due_date), cleanText(b.notes, 5000), pos, now(), status === 'done' ? now() : null);
+    const pos = (db.prepare('SELECT MAX(position) AS p FROM tasks WHERE status = ? AND user_id = ?').get(status, uid).p || 0) + 1;
+    const r = db.prepare('INSERT INTO tasks (user_id, title, client_id, status, due_date, notes, position, created_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(uid, title, client, status, cleanDate(b.due_date), cleanText(b.notes, 5000), pos, now(), status === 'done' ? now() : null);
     return send(res, 201, { id: Number(r.lastInsertRowid) });
   }
   if ((mm = p.match(/^\/api\/tasks\/(\d+)$/))) {
     const id = Number(mm[1]);
-    need(taskExists(id), 'Task not found');
+    need(taskOwned(id, uid), 'Task not found');
     if (m === 'PATCH') {
       const b = await readBody(req);
       const cur = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
       const status = 'status' in b && ['todo', 'doing', 'done'].includes(b.status) ? b.status : cur.status;
       const client = 'client_id' in b ? (b.client_id ? Number(b.client_id) : null) : cur.client_id;
-      if (client) need(clientExists(client), 'Client not found');
-      db.prepare('UPDATE tasks SET title = ?, client_id = ?, status = ?, due_date = ?, notes = ?, position = ?, done_at = ? WHERE id = ?').run(
+      if (client) need(clientOwned(client, uid), 'Client not found');
+      db.prepare('UPDATE tasks SET title = ?, client_id = ?, status = ?, due_date = ?, notes = ?, position = ?, done_at = ? WHERE id = ? AND user_id = ?').run(
         'title' in b ? (cleanText(b.title, 200) || cur.title) : cur.title,
         client, status,
         'due_date' in b ? cleanDate(b.due_date) : cur.due_date,
         'notes' in b ? cleanText(b.notes, 5000) : cur.notes,
         'position' in b && Number.isFinite(Number(b.position)) ? Number(b.position) : cur.position,
         status === 'done' ? (cur.done_at || now()) : null,
-        id);
+        id, uid);
       if (status === 'done') {
-        const run = db.prepare('SELECT task_id FROM entries WHERE end_ts IS NULL').get();
-        if (run && run.task_id === id) stopRunning();
+        const run = db.prepare('SELECT task_id FROM entries WHERE end_ts IS NULL AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)').get(uid);
+        if (run && run.task_id === id) stopRunning(uid);
       }
       return send(res, 200, { ok: true });
     }
-    if (m === 'DELETE') { db.prepare('DELETE FROM tasks WHERE id = ?').run(id); return send(res, 200, { ok: true }); }
+    if (m === 'DELETE') { db.prepare('DELETE FROM tasks WHERE id = ? AND user_id = ?').run(id, uid); return send(res, 200, { ok: true }); }
   }
   if ((mm = p.match(/^\/api\/tasks\/(\d+)\/start$/)) && m === 'POST') {
     const id = Number(mm[1]);
-    need(taskExists(id), 'Task not found');
+    need(taskOwned(id, uid), 'Task not found');
     const t = now();
-    stopRunning(t);
+    stopRunning(uid, t);
     db.prepare('INSERT INTO entries (task_id, start_ts) VALUES (?, ?)').run(id, t);
-    db.prepare("UPDATE tasks SET status = 'doing', done_at = NULL WHERE id = ? AND status = 'todo'").run(id);
+    db.prepare("UPDATE tasks SET status = 'doing', done_at = NULL WHERE id = ? AND user_id = ? AND status = 'todo'").run(id, uid);
     return send(res, 200, { ok: true });
   }
-  if (p === '/api/timer/stop' && m === 'POST') { stopRunning(); return send(res, 200, { ok: true }); }
+  if (p === '/api/timer/stop' && m === 'POST') { stopRunning(uid); return send(res, 200, { ok: true }); }
 
   // Time entries
   if (p === '/api/entries' && m === 'GET') {
     const from = Number(url.searchParams.get('from')) || 0;
     const to = Number(url.searchParams.get('to')) || 8.64e15;
-    const rows = db.prepare('SELECT * FROM entries WHERE start_ts < ? AND COALESCE(end_ts, ?) > ? ORDER BY start_ts DESC').all(to, now(), from);
+    const rows = db.prepare(`SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id
+      WHERE t.user_id = ? AND e.start_ts < ? AND COALESCE(e.end_ts, ?) > ? ORDER BY e.start_ts DESC`).all(uid, to, now(), from);
     return send(res, 200, plain(rows));
   }
   if (p === '/api/entries' && m === 'POST') {
     const b = await readBody(req);
-    const task = Number(b.task_id); need(taskExists(task), 'Task not found');
+    const task = Number(b.task_id); need(taskOwned(task, uid), 'Task not found');
     const s = Number(b.start_ts), e = Number(b.end_ts);
     need(Number.isFinite(s) && Number.isFinite(e) && e > s, 'End must be after start');
     const r = db.prepare('INSERT INTO entries (task_id, start_ts, end_ts, note) VALUES (?, ?, ?, ?)').run(task, s, e, cleanText(b.note, 500));
@@ -261,7 +463,7 @@ async function api(req, res, url) {
   }
   if ((mm = p.match(/^\/api\/entries\/(\d+)$/))) {
     const id = Number(mm[1]);
-    const cur = db.prepare('SELECT * FROM entries WHERE id = ?').get(id);
+    const cur = entryOwned(id, uid);
     need(cur, 'Entry not found');
     if (m === 'PATCH') {
       const b = await readBody(req);
@@ -274,13 +476,13 @@ async function api(req, res, url) {
     if (m === 'DELETE') { db.prepare('DELETE FROM entries WHERE id = ?').run(id); return send(res, 200, { ok: true }); }
   }
 
-  // Full backup
+  // Full backup (your data only)
   if (p === '/api/backup' && m === 'GET') {
     const dump = {
       exported_at: new Date().toISOString(),
-      clients: plain(db.prepare('SELECT * FROM clients').all()),
-      tasks: plain(db.prepare('SELECT * FROM tasks').all()),
-      entries: plain(db.prepare('SELECT * FROM entries').all()),
+      clients: plain(db.prepare('SELECT * FROM clients WHERE user_id = ?').all(uid)),
+      tasks: plain(db.prepare('SELECT * FROM tasks WHERE user_id = ?').all(uid)),
+      entries: plain(db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?').all(uid)),
     };
     return send(res, 200, dump, { 'Content-Disposition': 'attachment; filename="worklog-backup.json"' });
   }
