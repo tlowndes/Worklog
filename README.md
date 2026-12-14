@@ -9,6 +9,7 @@ A self-hosted time tracker for work across clients. Groups (like **WS** and **Fr
 - **Reminders:** due or follow-up dates per task, overdue in red, badge in the sidebar
 - **Stats:** week or month totals, hours per day by group, hours by client and sub-client, and earnings from hourly rates (sub-clients inherit their parent's rate)
 - **Export:** CSV of the selected week or month for invoices, plus a full JSON backup
+- **Wins:** a career log with date, what you did, result, stakeholders, company goal and word-for-word feedback. Proof is a link, an uploaded screenshot or PDF (10 MB max), or both. On Fridays a banner nudges you until you log a win for that week
 - **Light and dark mode**, password login, and installable to your phone's home screen
 
 No dependencies: Node 22's built-in SQLite, plain HTML/CSS/JS, no build step.
@@ -22,7 +23,7 @@ cp .env.example .env        # then set APP_PASSWORD in .env
 docker compose up -d --build
 ```
 
-Open `http://<pi-ip>:3000`. Your data lives in `./data/worklog.db`. Back that folder up.
+Open `http://<pi-ip>:3000`. Your data lives in `./data/worklog.db`, and win proof files in `./data/uploads`. Back that folder up.
 
 Update to a new version:
 
@@ -43,7 +44,7 @@ APP_PASSWORD=your-password npm start
 Log in with a username and password. The first admin is created from `APP_PASSWORD` the first time the app starts (username `admin`, or set `ADMIN_USERNAME`). After that you can remove `APP_PASSWORD`.
 
 - **Account** (in the menu): change your password, and turn on 2FA with an authenticator app (TOTP). With 2FA on, every login also asks for a 6-digit code.
-- **Users** (admins only, on the Account page): add users, reset their passwords and delete them. Each user only sees their own clients, tasks and time. Admins can't see other users' data either.
+- **Users** (admins only, on the Account page): add users, reset their passwords and delete them. Each user only sees their own clients, tasks and time. Admins can't see other users' data either. Wins and their uploaded proof files are private the same way.
 
 ## Settings
 

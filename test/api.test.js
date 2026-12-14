@@ -133,3 +133,68 @@ test('2FA: enable with an authenticator code, then login needs the code', async 
   assert.strictEqual((await req('POST', '/api/login/2fa', { code })).status, 200);
   assert.strictEqual((await req('GET', '/api/state')).status, 200);
 });
+
+test('wins: add, edit, file proof, private per user, backup, delete', async () => {
+  assert.strictEqual((await req('POST', '/api/login', { username: 'admin', password: 'secret' })).status, 200);
+  assert.strictEqual((await req('POST', '/api/users', { username: 'ruth', password: 'longenough2' })).status, 201);
+  const adminWin = (await req('POST', '/api/wins', { date: '2026-12-11', what: 'Admin only win' })).data.id;
+
+  // Validation
+  assert.strictEqual((await req('POST', '/api/wins', { date: '2026-12-11' })).status, 400, 'what is required');
+  assert.strictEqual((await req('POST', '/api/wins', { what: 'No date' })).status, 400, 'date is required');
+  assert.strictEqual((await req('POST', '/api/wins', { date: '2026-12-11', what: 'Bad link', proof_url: 'javascript:alert(1)' })).status, 400, 'only http(s) links');
+
+  const id = (await req('POST', '/api/wins', {
+    date: '2026-12-11', what: 'Rebuilt onboarding', result: 'Activation up 18%', proof_url: 'https://example.com/dash',
+    stakeholders: 'Priya (PM)', company_goal: 'Self-serve sign-ups', feedback: 'Best thing we shipped',
+  })).data.id;
+  const find = async (wid) => (await req('GET', '/api/state')).data.wins.find((w) => w.id === wid);
+  let w = await find(id);
+  assert.strictEqual(w.what, 'Rebuilt onboarding');
+  assert.strictEqual(w.feedback, 'Best thing we shipped');
+
+  // Edit one field, the rest stays
+  assert.strictEqual((await req('PATCH', `/api/wins/${id}`, { result: 'Activation up 20%' })).status, 200);
+  w = await find(id);
+  assert.strictEqual(w.result, 'Activation up 20%');
+  assert.strictEqual(w.what, 'Rebuilt onboarding');
+  assert.strictEqual(w.proof_url, 'https://example.com/dash');
+
+  // File proof: upload, download with the same bytes, type checks, size limit
+  const rawReq = async (method, url, buf, type, name) => {
+    const res = await fetch(BASE + url, { method, headers: { 'Content-Type': type, 'X-File-Name': encodeURIComponent(name), cookie }, body: buf });
+    const set = res.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const text = await res.text(); let data; try { data = JSON.parse(text); } catch { data = text; }
+    return { status: res.status, data };
+  };
+  const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex');
+  assert.strictEqual((await rawReq('POST', `/api/wins/${id}/file`, png, 'image/png', 'dashboard.png')).status, 200);
+  w = await find(id);
+  assert.strictEqual(w.proof_name, 'dashboard.png');
+  assert.ok(w.proof_file && !w.proof_file.includes('dashboard'), 'stored under a random name');
+  const dl = await fetch(BASE + `/api/wins/${id}/file`, { headers: { cookie } });
+  assert.strictEqual(dl.status, 200);
+  assert.strictEqual(dl.headers.get('content-type'), 'image/png');
+  assert.deepStrictEqual(Buffer.from(await dl.arrayBuffer()), png);
+  assert.strictEqual((await rawReq('POST', `/api/wins/${id}/file`, Buffer.from('<script>x</script>'), 'text/html', 'x.html')).status, 400, 'only images and PDFs');
+  assert.strictEqual((await rawReq('POST', `/api/wins/${id}/file`, Buffer.from('x'), 'constructor', 'x')).status, 400, 'no prototype types');
+  assert.strictEqual((await rawReq('POST', `/api/wins/${id}/file`, Buffer.alloc(10 * 1024 * 1024 + 1), 'application/pdf', 'big.pdf')).status, 413);
+
+  // Another user sees and touches nothing of admin's win
+  assert.strictEqual((await req('POST', '/api/login', { username: 'ruth', password: 'longenough2' })).status, 200);
+  assert.strictEqual((await req('GET', '/api/state')).data.wins.length, 0);
+  assert.strictEqual((await req('PATCH', `/api/wins/${id}`, { what: 'hacked' })).status, 400);
+  assert.strictEqual((await req('DELETE', `/api/wins/${id}`)).status, 400);
+  assert.strictEqual((await fetch(BASE + `/api/wins/${id}/file`, { headers: { cookie } })).status, 400);
+  assert.strictEqual((await req('POST', '/api/logout')).status, 200);
+  cookie = '';
+
+  // Back to admin: list, backup, delete
+  await req('POST', '/api/login', { username: 'admin', password: 'secret' });
+  assert.ok((await find(adminWin)), 'admin still has their own win');
+  const backup = (await req('GET', '/api/backup')).data;
+  assert.ok(backup.wins.some((x) => x.id === id), 'win is in the JSON backup');
+  assert.strictEqual((await req('DELETE', `/api/wins/${id}`)).status, 200);
+  assert.strictEqual(await find(id), undefined);
+  assert.strictEqual((await fetch(BASE + `/api/wins/${id}/file`, { headers: { cookie } })).status, 400);
+});

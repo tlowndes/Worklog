@@ -178,7 +178,7 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
   .two { grid-template-columns: 1fr; }
   .timer-bar.desk { display: none; }
   .tabs { display: flex; justify-content: space-around; position: fixed; left: 0; right: 0; bottom: 0; border-top: 1px solid var(--line); background: var(--side); padding: 8px 8px calc(12px + env(safe-area-inset-bottom)); z-index: 40; }
-  .tabs a { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 64px; padding: 6px 0; font-size: 11px; font-weight: 500; color: var(--muted); text-decoration: none; }
+  .tabs a { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 56px; padding: 6px 0; font-size: 11px; font-weight: 500; color: var(--muted); text-decoration: none; }
   .tabs a.on { color: var(--ink); font-weight: 700; }
   .bar-row .name { width: 110px; }
   .kpi .value { font-size: 26px; }
@@ -193,3 +193,14 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
 .inline-form .input { flex: 1 1 140px; min-width: 0; }
 .user-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; }
 .user-list li { flex-wrap: wrap; }
+
+/* Wins: Friday nudge, win rows, proof file */
+.nudge { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; margin-bottom: 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+.nudge > div { flex: 1 1 220px; display: flex; flex-direction: column; gap: 3px; }
+.nudge strong { font-weight: 700; }
+.nudge span { font-size: 13px; color: var(--muted); }
+.win-quote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--line); font-size: 13px; font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-row { display: flex; align-items: center; gap: 10px; font-size: 14px; overflow-wrap: anywhere; }
+.file-input { height: auto; padding: 8px; }
+.win-extra { display: flex; flex-direction: column; gap: 12px; }
+.win-extra summary { cursor: pointer; font-size: 13px; }

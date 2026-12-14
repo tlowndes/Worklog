@@ -4,7 +4,7 @@
 // ---------- State ----------
 const S = {
   authed: false,
-  clients: [], tasks: [], running: null,
+  clients: [], tasks: [], wins: [], running: null,
   entries: [], entriesFrom: null,
   filter: '',            // board client filter (id as string, '' = all)
   statsRange: 'week', statsOffset: 0,
@@ -21,6 +21,7 @@ function fmtDur(sec) { sec = Math.max(0, Math.round(sec)); const h = Math.floor(
 function fmtClock(sec) { sec = Math.max(0, Math.floor(sec)); return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`; }
 const fmtTime = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fmtDay = (iso) => { const d = new Date(iso + 'T00:00:00'); return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const money = (n) => '£' + n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -48,6 +49,7 @@ const ICON = {
   tabBoard: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v11M16 4v7"/></svg>',
   tabStats: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
   tabClients: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 7h18M3 12h18M3 17h12"/></svg>',
+  tabWins: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
 };
 
 // ---------- Clients helpers ----------
@@ -87,7 +89,7 @@ async function refresh(needFrom) {
   const [st, entries] = await Promise.all([call('GET', '/api/state'), call('GET', `/api/entries?from=${from}`)]);
   const me = await call('GET', '/api/me');
   const users = me.is_admin ? await call('GET', '/api/users') : [];
-  Object.assign(S, { me, users, clients: st.clients, tasks: st.tasks, running: st.running, entries, entriesFrom: from, _fetchedAt: nowTs() });
+  Object.assign(S, { me, users, clients: st.clients, tasks: st.tasks, wins: st.wins, running: st.running, entries, entriesFrom: from, _fetchedAt: nowTs() });
   render();
 }
 let pendingFrom = null;
@@ -138,7 +140,7 @@ function toggleTheme() {
 const themeBtn = () => { const dark = document.documentElement.dataset.theme === 'dark'; return `<button class="icon-btn" data-act="theme" aria-label="Switch to ${dark ? 'light' : 'dark'} mode" title="Switch to ${dark ? 'light' : 'dark'} mode">${dark ? ICON.sun : ICON.moon}</button>`; };
 
 // ---------- Routing ----------
-const VIEWS = ['today', 'board', 'timesheet', 'stats', 'reminders', 'clients', 'account'];
+const VIEWS = ['today', 'board', 'timesheet', 'stats', 'wins', 'reminders', 'clients', 'account'];
 function currentView() { const v = location.hash.replace(/^#\/?/, ''); return VIEWS.includes(v) ? v : isPhone() ? 'today' : 'board'; }
 window.addEventListener('hashchange', () => render());
 
@@ -147,13 +149,14 @@ function render() {
   if (!S.authed) { root.innerHTML = loginView(); root.querySelector('input')?.focus(); return; }
   const view = currentView();
   const weekFrom = startOfWeek().getTime();
-  const content = { today: todayView, board: boardView, timesheet: timesheetView, stats: statsView, reminders: remindersView, clients: clientsView, account: accountView }[view]();
+  const content = { today: todayView, board: boardView, timesheet: timesheetView, stats: statsView, wins: winsView, reminders: remindersView, clients: clientsView, account: accountView }[view]();
   const active = document.activeElement?.dataset?.focusKey;
   root.innerHTML = `
   <div class="app">
     ${sidebar(view, weekFrom)}
     <main class="main" id="main">
       ${S.running && view !== 'today' ? timerBar() : ''}
+      ${winNudge()}
       ${content}
     </main>
     ${tabs(view)}
@@ -182,7 +185,7 @@ function sidebar(view, weekFrom) {
   return `<aside class="sidebar">
     <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
     <nav class="nav" aria-label="Main">
-      ${link('board', 'Board')}${link('today', 'Today')}${link('timesheet', 'Timesheet')}${link('stats', 'Stats')}
+      ${link('board', 'Board')}${link('today', 'Today')}${link('timesheet', 'Timesheet')}${link('stats', 'Stats')}${link('wins', 'Wins')}
       ${link('reminders', '<span>Reminders</span>', n ? `<span class="badge">${n}</span>` : '')}${link('clients', 'Clients')}${link('account', 'Account')}
     </nav>
     <div>
@@ -194,7 +197,7 @@ function sidebar(view, weekFrom) {
 }
 function tabs(view) {
   const t = (v, label, icon) => `<a href="#/${v}" class="${view === v ? 'on' : ''}"${view === v ? ' aria-current="page"' : ''}>${icon}${label}</a>`;
-  return `<nav class="tabs" aria-label="Main">${t('today', 'Today', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('stats', 'Stats', ICON.tabStats)}${t('clients', 'Clients', ICON.tabClients)}${t('account', 'Account', ICON.tabClients)}</nav>`;
+  return `<nav class="tabs" aria-label="Main">${t('today', 'Today', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('stats', 'Stats', ICON.tabStats)}${t('wins', 'Wins', ICON.tabWins)}${t('clients', 'Clients', ICON.tabClients)}${t('account', 'Account', ICON.tabClients)}</nav>`;
 }
 function timerBar() {
   const t = taskById(S.running.task_id);
@@ -272,6 +275,49 @@ function rowItem(t) {
     <button class="body" data-act="open-task" data-task="${t.id}"><strong>${esc(t.title)}</strong><span>${esc(clientPath(t.client_id))} · <span class="${due.cls}">${esc(due.text)}</span></span></button>
     <button class="icon-btn" data-act="start" data-id="${t.id}" aria-label="Start timer for ${esc(t.title)}">${ICON.play}</button>
   </div>`;
+}
+
+// --- Wins (career log) ---
+// Friday nudge: shows on every page on Fridays until a win is logged for this week (Mon to Fri).
+function winNudge() {
+  if (!S.authed || new Date().getDay() !== 5) return '';
+  const monday = isoDate(startOfWeek());
+  if (S.wins.some((w) => w.date >= monday)) return '';
+  return `<div class="nudge" role="status">
+    <div><strong>It's Friday. 15 minutes to log this week's wins.</strong><span>What you did, what it led to, and any proof.</span></div>
+    <button class="btn primary" data-act="new-win">${ICON.plus}Log a win</button>
+  </div>`;
+}
+function winsView() {
+  const year = String(new Date().getFullYear());
+  const thisYear = S.wins.filter((w) => w.date.startsWith(year)).length;
+  return `<div class="page-head"><div><h1>Wins</h1><div class="sub">Career wins log · ${thisYear} this year</div></div>
+      <div class="actions">${themeBtn()}<button class="btn primary" data-act="new-win">${ICON.plus}New win</button></div></div>
+    <div class="list">${S.wins.map(winRow).join('') || '<div class="empty">No wins yet. Log one when something goes well, it makes review time much easier.</div>'}</div>`;
+}
+function winRow(w) {
+  const lines = [
+    w.result && ['Result', w.result],
+    w.stakeholders && ['Stakeholders', w.stakeholders],
+    w.company_goal && ['Company goal', w.company_goal],
+  ].filter(Boolean);
+  const proof = [
+    w.proof_url && `<a href="${esc(w.proof_url)}" target="_blank" rel="noopener">Link ↗</a>`,
+    w.proof_file && `<a href="/api/wins/${w.id}/file" target="_blank" rel="noopener">${esc(w.proof_name || 'File')}</a>`,
+  ].filter(Boolean).join(' · ');
+  return `<div class="row-item">
+    <div class="body"><strong>${esc(w.what)}</strong>
+      <span class="num">${esc(fmtDay(w.date))}</span>
+      ${lines.map(([k, v]) => `<span><b>${k}:</b> ${esc(v)}</span>`).join('')}
+      ${w.feedback ? `<blockquote class="win-quote">${esc(w.feedback)}</blockquote>` : ''}
+      ${proof ? `<span>${proof}</span>` : ''}
+    </div>
+    <button class="icon-btn sm" data-act="edit-win" data-id="${w.id}" aria-label="Edit win">${ICON.edit}</button>
+  </div>`;
+}
+async function uploadWinFile(id, file) {
+  const res = await fetch(`/api/wins/${id}/file`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, body: file, credentials: 'same-origin' });
+  if (!res.ok) { const data = await res.json().catch(() => ({})); throw new Error(data.error || 'Upload failed'); }
 }
 
 // --- Reminders ---
@@ -461,6 +507,23 @@ function modalView() {
       <label class="field"><span>Note</span><input class="input" name="note" maxlength="500" value="${esc(e?.note || '')}"></label>`;
     foot = `${e ? '<button type="button" class="btn danger" data-act="delete-entry">Delete</button>' : '<span></span>'}<div class="actions"><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>`;
   }
+  if (m.kind === 'win') {
+    const w = m.id ? S.wins.find((x) => x.id === m.id) : { date: isoDate(new Date()), what: '', result: '', proof_url: '', proof_file: null, stakeholders: '', company_goal: '', feedback: '' };
+    title = m.id ? 'Edit win' : 'New win';
+    body = `<label class="field"><span>Date</span><input class="input" type="date" name="date" required value="${esc(w.date)}"></label>
+      <label class="field"><span>What I did</span><textarea class="input" name="what" required maxlength="1000">${esc(w.what)}</textarea></label>
+      <label class="field"><span>Result</span><textarea class="input" name="result" maxlength="1000">${esc(w.result || '')}</textarea></label>
+      <label class="field"><span>Proof link</span><input class="input" type="url" name="proof_url" maxlength="500" placeholder="https://" value="${esc(w.proof_url || '')}"></label>
+      <div class="field"><span>Proof file (screenshot or PDF, 10 MB max)</span>
+        ${m.id && w.proof_file ? `<div class="file-row"><a href="/api/wins/${w.id}/file" target="_blank" rel="noopener">${esc(w.proof_name || 'File')}</a><button type="button" class="btn sm danger" data-act="remove-win-file" data-id="${w.id}">Remove</button></div>` : ''}
+        <input class="input file-input" type="file" name="proof_file" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"></div>
+      <details class="win-extra"${w.stakeholders || w.company_goal || w.feedback ? ' open' : ''}><summary class="muted">Optional: stakeholders, company goal, feedback</summary>
+        <label class="field"><span>Stakeholders</span><input class="input" name="stakeholders" maxlength="500" value="${esc(w.stakeholders || '')}"></label>
+        <label class="field"><span>Company goal</span><input class="input" name="company_goal" maxlength="500" value="${esc(w.company_goal || '')}"></label>
+        <label class="field"><span>Feedback (word for word)</span><textarea class="input" name="feedback" maxlength="5000">${esc(w.feedback || '')}</textarea></label>
+      </details>`;
+    foot = `${m.id ? '<button type="button" class="btn danger" data-act="delete-win">Delete</button>' : '<span></span>'}<div class="actions"><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>`;
+  }
   return `<div class="modal-wrap" data-act="backdrop"><form class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" data-form="${m.kind}">
     <div class="modal-head"><h2 id="modal-title">${title}</h2><button type="button" class="icon-btn sm" data-act="close" aria-label="Close">${ICON.close}</button></div>
     ${body}<div class="modal-foot">${foot}</div></form></div>`;
@@ -531,6 +594,10 @@ root.addEventListener('click', async (ev) => {
     case 'start': ev.preventDefault(); return act(call('POST', `/api/tasks/${el.dataset.id}/start`), 'Timer started');
     case 'stop': ev.preventDefault(); return act(call('POST', '/api/timer/stop'), 'Timer stopped');
     case 'new-task': return openModal('task');
+    case 'new-win': return openModal('win');
+    case 'edit-win': return openModal('win', el.dataset.id);
+    case 'remove-win-file': return act(call('DELETE', `/api/wins/${el.dataset.id}/file`), 'File removed');
+    case 'delete-win': if (confirm('Delete this win and its file?')) { const id = S.modal.id; S.modal = null; return act(call('DELETE', `/api/wins/${id}`), 'Win deleted'); } return;
     case 'open-task': return openModal('task', el.dataset.task);
     case 'new-client': return openModal('client', null, { parent_id: el.dataset.parent ? Number(el.dataset.parent) : null });
     case 'edit-client': return openModal('client', el.dataset.id);
@@ -578,6 +645,18 @@ root.addEventListener('submit', async (ev) => {
     if (kind === '2fa-disable') return act(call('POST', '/api/me/2fa/disable', { password: f.password }), 'Two-step login is off');
     if (kind === 'new-user') { form.reset(); return act(call('POST', '/api/users', { username: f.username, password: f.password }), 'User added'); }
     if (kind === 'reset-user') { form.reset(); return act(call('POST', `/api/users/${form.dataset.id}/reset`, { password: f.password }), 'Password reset'); }
+    if (kind === 'win') {
+      const file = form.querySelector('input[type=file]')?.files?.[0];
+      if (file && file.size > 10 * 1024 * 1024) return toast('That file is over 10 MB');
+      const body = { date: f.date, what: f.what, result: f.result, proof_url: f.proof_url, stakeholders: f.stakeholders, company_goal: f.company_goal, feedback: f.feedback };
+      const id = S.modal.id; S.modal = null;
+      try {
+        const saved = id ? await call('PATCH', `/api/wins/${id}`, body) : await call('POST', '/api/wins', body);
+        if (file) await uploadWinFile(id || saved.id, file);
+        await refresh();
+        return toast(id ? 'Win saved' : 'Win added');
+      } catch (e) { await refresh().catch(() => {}); return toastErr(e); }
+    }
     if (kind === 'task') {
       const body = { title: f.title, client_id: f.client_id || null, status: f.status, due_date: f.due_date || null, notes: f.notes };
       const id = S.modal.id; S.modal = null;
