@@ -15,6 +15,9 @@ const COOKIE = 'worklog_session';
 const PENDING = 'worklog_2fa';
 const SESSION_DAYS = 30;
 const MIN_PASSWORD = 8;
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');          // win proof files, one folder per user
+const MAX_UPLOAD = 10 * 1024 * 1024;
+const WIN_FILE_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'application/pdf': '.pdf' };
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -72,6 +75,22 @@ CREATE TABLE IF NOT EXISTS entries (
 );
 CREATE INDEX IF NOT EXISTS idx_entries_start ON entries(start_ts);
 CREATE INDEX IF NOT EXISTS idx_entries_task ON entries(task_id);
+CREATE TABLE IF NOT EXISTS wins (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  what TEXT NOT NULL,
+  result TEXT,
+  proof_url TEXT,
+  proof_file TEXT,
+  proof_name TEXT,
+  proof_type TEXT,
+  stakeholders TEXT,
+  company_goal TEXT,
+  feedback TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wins_user ON wins(user_id, date);
 `);
 
 // Upgrade databases made before multi-user: add user_id to clients and tasks.
@@ -231,16 +250,34 @@ const plain = (rows) => rows.map((r) => ({ ...r }));
 const clientOwned = (id, uid) => !!db.prepare('SELECT 1 FROM clients WHERE id = ? AND user_id = ?').get(id, uid);
 const taskOwned = (id, uid) => !!db.prepare('SELECT 1 FROM tasks WHERE id = ? AND user_id = ?').get(id, uid);
 const entryOwned = (id, uid) => db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE e.id = ? AND t.user_id = ?').get(id, uid);
+const winOwned = (id, uid) => db.prepare('SELECT * FROM wins WHERE id = ? AND user_id = ?').get(id, uid);
+const removeWinFile = (w) => { if (w && w.proof_file) fs.rmSync(path.join(UPLOAD_DIR, String(w.user_id), w.proof_file), { force: true }); };
+const cleanProofUrl = (v) => { const s = cleanText(v, 500); need(!s || /^https?:\/\//i.test(s), 'Proof link must start with http:// or https://'); return s; };
+// Reads a raw request body (for file uploads) and stops at `max` bytes.
+function readRaw(req, max) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0, tooBig = false;
+    req.on('data', (c) => {
+      if (tooBig) return;
+      size += c.length;
+      if (size > max) { tooBig = true; reject(new HttpError(413, 'That file is over 10 MB')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
 
 function getState(uid) {
   const clients = plain(db.prepare('SELECT * FROM clients WHERE user_id = ? ORDER BY parent_id IS NOT NULL, name COLLATE NOCASE').all(uid));
+  const wins = plain(db.prepare('SELECT * FROM wins WHERE user_id = ? ORDER BY date DESC, id DESC').all(uid));
   const tasks = plain(db.prepare(`
     SELECT t.*, COALESCE(SUM(COALESCE(e.end_ts, ?) - e.start_ts), 0) / 1000 AS seconds
     FROM tasks t LEFT JOIN entries e ON e.task_id = t.id
     WHERE t.user_id = ?
     GROUP BY t.id ORDER BY t.position, t.id`).all(now(), uid));
   const running = db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ? AND e.end_ts IS NULL ORDER BY e.start_ts DESC LIMIT 1').get(uid);
-  return { clients, tasks, running: running ? { ...running } : null, serverTime: now() };
+  return { clients, tasks, wins, running: running ? { ...running } : null, serverTime: now() };
 }
 function stopRunning(uid, at = now()) {
   db.prepare('UPDATE entries SET end_ts = ? WHERE end_ts IS NULL AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)').run(at, uid);
@@ -355,6 +392,7 @@ async function api(req, res, url) {
     }
     if (!mm[2] && m === 'DELETE') {
       need(id !== uid, 'You cannot delete your own account');
+      fs.rmSync(path.join(UPLOAD_DIR, String(id)), { recursive: true, force: true });
       db.prepare('DELETE FROM users WHERE id = ?').run(id);
       return send(res, 200, { ok: true });
     }
@@ -476,13 +514,83 @@ async function api(req, res, url) {
     if (m === 'DELETE') { db.prepare('DELETE FROM entries WHERE id = ?').run(id); return send(res, 200, { ok: true }); }
   }
 
-  // Full backup (your data only)
+  // Wins (career log). Proof is a link, one uploaded file, or both.
+  if (p === '/api/wins' && m === 'POST') {
+    const b = await readBody(req);
+    const date = cleanDate(b.date); need(date, 'Date is required');
+    const what = cleanText(b.what, 1000); need(what, 'Say what you did');
+    const r = db.prepare('INSERT INTO wins (user_id, date, what, result, proof_url, stakeholders, company_goal, feedback, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(uid, date, what, cleanText(b.result, 1000), cleanProofUrl(b.proof_url), cleanText(b.stakeholders, 500), cleanText(b.company_goal, 500), cleanText(b.feedback, 5000), now());
+    return send(res, 201, { id: Number(r.lastInsertRowid) });
+  }
+  if ((mm = p.match(/^\/api\/wins\/(\d+)$/))) {
+    const id = Number(mm[1]);
+    const cur = winOwned(id, uid);
+    need(cur, 'Win not found');
+    if (m === 'PATCH') {
+      const b = await readBody(req);
+      db.prepare('UPDATE wins SET date = ?, what = ?, result = ?, proof_url = ?, stakeholders = ?, company_goal = ?, feedback = ? WHERE id = ? AND user_id = ?').run(
+        'date' in b ? (cleanDate(b.date) || cur.date) : cur.date,
+        'what' in b ? (cleanText(b.what, 1000) || cur.what) : cur.what,
+        'result' in b ? cleanText(b.result, 1000) : cur.result,
+        'proof_url' in b ? cleanProofUrl(b.proof_url) : cur.proof_url,
+        'stakeholders' in b ? cleanText(b.stakeholders, 500) : cur.stakeholders,
+        'company_goal' in b ? cleanText(b.company_goal, 500) : cur.company_goal,
+        'feedback' in b ? cleanText(b.feedback, 5000) : cur.feedback,
+        id, uid);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'DELETE') {
+      removeWinFile(cur);
+      db.prepare('DELETE FROM wins WHERE id = ? AND user_id = ?').run(id, uid);
+      return send(res, 200, { ok: true });
+    }
+  }
+  if ((mm = p.match(/^\/api\/wins\/(\d+)\/file$/))) {
+    const id = Number(mm[1]);
+    const cur = winOwned(id, uid);
+    need(cur, 'Win not found');
+    if (m === 'GET') {
+      need(cur.proof_file, 'No file on this win');
+      const buf = fs.readFileSync(path.join(UPLOAD_DIR, String(uid), cur.proof_file));
+      return send(res, 200, buf, {
+        'Content-Type': cur.proof_type,
+        'Content-Disposition': `inline; filename="${(cur.proof_name || 'proof').replace(/[^\w .-]/g, '_')}"`,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'private, no-store',
+      });
+    }
+    if (m === 'POST') {
+      const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      const buf = await readRaw(req, MAX_UPLOAD);
+      const ext = Object.hasOwn(WIN_FILE_TYPES, type) ? WIN_FILE_TYPES[type] : null;
+      need(ext, 'Upload a PNG, JPG, GIF, WebP or PDF');
+      need(buf.length > 0, 'That file is empty');
+      const name = crypto.randomBytes(16).toString('hex') + ext;   // stored name is random, never the user's file name
+      fs.mkdirSync(path.join(UPLOAD_DIR, String(uid)), { recursive: true });
+      fs.writeFileSync(path.join(UPLOAD_DIR, String(uid), name), buf, { mode: 0o600 });
+      removeWinFile(cur);
+      let display = '';
+      try { display = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch {}
+      db.prepare('UPDATE wins SET proof_file = ?, proof_name = ?, proof_type = ? WHERE id = ? AND user_id = ?')
+        .run(name, cleanText(display, 200) || 'proof' + ext, type, id, uid);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'DELETE') {
+      removeWinFile(cur);
+      db.prepare('UPDATE wins SET proof_file = NULL, proof_name = NULL, proof_type = NULL WHERE id = ? AND user_id = ?').run(id, uid);
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  // Full backup (your data only). Win proof files are not inside the JSON; they sit in data/uploads.
   if (p === '/api/backup' && m === 'GET') {
     const dump = {
       exported_at: new Date().toISOString(),
       clients: plain(db.prepare('SELECT * FROM clients WHERE user_id = ?').all(uid)),
       tasks: plain(db.prepare('SELECT * FROM tasks WHERE user_id = ?').all(uid)),
       entries: plain(db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?').all(uid)),
+      wins: plain(db.prepare('SELECT * FROM wins WHERE user_id = ? ORDER BY date, id').all(uid)),
     };
     return send(res, 200, dump, { 'Content-Disposition': 'attachment; filename="worklog-backup.json"' });
   }
