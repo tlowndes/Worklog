@@ -198,3 +198,61 @@ test('wins: add, edit, file proof, private per user, backup, delete', async () =
   assert.strictEqual(await find(id), undefined);
   assert.strictEqual((await fetch(BASE + `/api/wins/${id}/file`, { headers: { cookie } })).status, 400);
 });
+
+test('backup zip holds the data and proof files; restore brings them back', async () => {
+  await req('POST', '/api/login', { username: 'admin', password: 'secret' });
+  const group = (await req('POST', '/api/clients', { name: 'Restore WS' })).data.id;
+  const sub = (await req('POST', '/api/clients', { name: 'Restore Acme', parent_id: group, rate: 50 })).data.id;
+  const task = (await req('POST', '/api/tasks', { title: 'Restore me', client_id: sub, status: 'done' })).data.id;
+  const start = Date.UTC(2026, 11, 10, 9);
+  assert.strictEqual((await req('POST', '/api/entries', { task_id: task, start_ts: start, end_ts: start + 3600e3 })).status, 201);
+  const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex');
+  const winId = (await req('POST', '/api/wins', { date: '2026-12-11', what: 'Zip proof win' })).data.id;
+  const up = await fetch(BASE + `/api/wins/${winId}/file`, { method: 'POST', headers: { 'Content-Type': 'image/png', 'X-File-Name': 'shot.png', cookie }, body: png });
+  assert.strictEqual(up.status, 200);
+
+  // Download: a real zip with the JSON and the proof file
+  const dl = await fetch(BASE + '/api/backup.zip', { headers: { cookie } });
+  assert.strictEqual(dl.status, 200);
+  assert.strictEqual(dl.headers.get('content-type'), 'application/zip');
+  const zip = Buffer.from(await dl.arrayBuffer());
+  assert.strictEqual(zip.readUInt32LE(0), 0x04034b50, 'starts with a zip header');
+  const { readZip } = require('../lib/zip');
+  const files = readZip(zip);
+  const dump = JSON.parse(files.get('worklog-backup.json').toString('utf8'));
+  const proofName = dump.wins.find((w) => w.id === winId).proof_file;
+  assert.ok(proofName, 'win has a stored proof name');
+  assert.deepStrictEqual(files.get('uploads/' + proofName), png);
+
+  // Wipe the user's data, then restore from the zip
+  await req('DELETE', `/api/wins/${winId}`);
+  await req('DELETE', `/api/clients/${group}`);
+  await req('DELETE', `/api/tasks/${task}`);
+  const before = (await req('GET', '/api/state')).data;
+  assert.ok(!before.clients.some((c) => c.name === 'Restore WS'));
+
+  const restored = await fetch(BASE + '/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip', cookie }, body: zip });
+  assert.strictEqual(restored.status, 200, await restored.clone().text());
+  const state = (await req('GET', '/api/state')).data;
+  const g = state.clients.find((c) => c.name === 'Restore WS');
+  const s = state.clients.find((c) => c.name === 'Restore Acme');
+  assert.ok(g && s && s.parent_id === g.id, 'sub-client points at its restored group');
+  assert.strictEqual(s.rate, 50);
+  const t = state.tasks.find((x) => x.title === 'Restore me');
+  assert.strictEqual(t.client_id, s.id, 'task is linked to the restored client');
+  const w = state.wins.find((x) => x.what === 'Zip proof win');
+  assert.ok(w, 'win is back');
+  const img = await fetch(BASE + `/api/wins/${w.id}/file`, { headers: { cookie } });
+  assert.deepStrictEqual(Buffer.from(await img.arrayBuffer()), png, 'proof file is back with the same bytes');
+
+  // Other users' data survives a restore, and bad files are refused without touching anything
+  await req('POST', '/api/login', { username: 'ruth', password: 'longenough2' });
+  const ruthClient = (await req('POST', '/api/clients', { name: 'Ruth only' })).data.id;
+  assert.ok(ruthClient);
+  await req('POST', '/api/login', { username: 'admin', password: 'secret' });
+  assert.strictEqual((await fetch(BASE + '/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip', cookie }, body: Buffer.from('nope') })).status, 400);
+  assert.strictEqual((await req('GET', '/api/state')).data.clients.some((c) => c.name === 'Restore WS'), true, 'bad zip leaves data alone');
+  await req('POST', '/api/login', { username: 'ruth', password: 'longenough2' });
+  assert.ok((await req('GET', '/api/state')).data.clients.some((c) => c.name === 'Ruth only'), 'ruth keeps her data');
+  await req('POST', '/api/login', { username: 'admin', password: 'secret' });
+});

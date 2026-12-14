@@ -7,8 +7,9 @@ A self-hosted time tracker for work across clients. Groups (like **WS** and **Fr
 - **Timers:** one runs at a time; starting a task stops the last one and moves the task to Doing
 - **Timesheet:** week-by-week entries with manual add, edit and delete
 - **Reminders:** due or follow-up dates per task, overdue in red, badge in the sidebar
-- **Stats:** week or month totals, hours per day by group, hours by client and sub-client, and earnings from hourly rates (sub-clients inherit their parent's rate)
-- **Export:** CSV of the selected week or month for invoices, plus a full JSON backup
+- **Reports:** week, month or year totals, hours per day (or per month for a year) by group, hours by client and sub-client, and earnings from hourly rates (sub-clients inherit their parent's rate)
+- **Export:** CSV of the selected week, month or year for invoices
+- **Backup:** one zip with your data and win proof files, and a restore from that zip (on the Account page)
 - **Wins:** a career log with date, what you did, result, stakeholders, company goal and word-for-word feedback. Proof is a link, an uploaded screenshot or PDF (10 MB max), or both. On Fridays a banner nudges you until you log a win for that week
 - **Light and dark mode**, password login, and installable to your phone's home screen
 
@@ -23,7 +24,7 @@ cp .env.example .env        # then set APP_PASSWORD in .env
 docker compose up -d --build
 ```
 
-Open `http://<pi-ip>:3000`. Your data lives in `./data/worklog.db`, and win proof files in `./data/uploads`. Back that folder up.
+Open `http://<pi-ip>:3000`. Your data lives in `./data/worklog.db`, and win proof files in `./data/uploads`. Download a backup zip from the Account page regularly; it holds both.
 
 Update to a new version:
 
@@ -67,7 +68,7 @@ Keep it on your home network, or put it behind something like Tailscale or a Clo
 2. Add tasks with **New task**, pick the client, and add a due or follow-up date if needed.
 3. Press play on a task to start the timer. Press Stop when you're done, or start another task to switch.
 4. Forgot to start the timer? Use **Timesheet → Add time**.
-5. At the end of the week or month, open **Stats** and use **Export CSV** for invoicing.
+5. At the end of the week or month, open **Reports** and use **Export CSV** for invoicing.
 
 On a phone, open the site in Safari or Chrome and choose **Add to Home Screen**.
 
