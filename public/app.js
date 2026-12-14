@@ -140,8 +140,8 @@ function toggleTheme() {
 const themeBtn = () => { const dark = document.documentElement.dataset.theme === 'dark'; return `<button class="icon-btn" data-act="theme" aria-label="Switch to ${dark ? 'light' : 'dark'} mode" title="Switch to ${dark ? 'light' : 'dark'} mode">${dark ? ICON.sun : ICON.moon}</button>`; };
 
 // ---------- Routing ----------
-const VIEWS = ['today', 'board', 'timesheet', 'stats', 'wins', 'reminders', 'clients', 'account'];
-function currentView() { const v = location.hash.replace(/^#\/?/, ''); return VIEWS.includes(v) ? v : isPhone() ? 'today' : 'board'; }
+const VIEWS = ['today', 'board', 'timesheet', 'reports', 'wins', 'reminders', 'clients', 'account'];
+function currentView() { const h = location.hash.replace(/^#\/?/, ''); const v = h === 'stats' ? 'reports' : h; return VIEWS.includes(v) ? v : isPhone() ? 'today' : 'board'; }
 window.addEventListener('hashchange', () => render());
 
 // ---------- Render ----------
@@ -149,7 +149,7 @@ function render() {
   if (!S.authed) { root.innerHTML = loginView(); root.querySelector('input')?.focus(); return; }
   const view = currentView();
   const weekFrom = startOfWeek().getTime();
-  const content = { today: todayView, board: boardView, timesheet: timesheetView, stats: statsView, wins: winsView, reminders: remindersView, clients: clientsView, account: accountView }[view]();
+  const content = { today: todayView, board: boardView, timesheet: timesheetView, reports: statsView, wins: winsView, reminders: remindersView, clients: clientsView, account: accountView }[view]();
   const active = document.activeElement?.dataset?.focusKey;
   root.innerHTML = `
   <div class="app">
@@ -185,7 +185,7 @@ function sidebar(view, weekFrom) {
   return `<aside class="sidebar">
     <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
     <nav class="nav" aria-label="Main">
-      ${link('board', 'Board')}${link('today', 'Today')}${link('timesheet', 'Timesheet')}${link('stats', 'Stats')}${link('wins', 'Wins')}
+      ${link('board', 'Board')}${link('today', 'Today')}${link('timesheet', 'Timesheet')}${link('reports', 'Reports')}${link('wins', 'Wins')}
       ${link('reminders', '<span>Reminders</span>', n ? `<span class="badge">${n}</span>` : '')}${link('clients', 'Clients')}${link('account', 'Account')}
     </nav>
     <div>
@@ -197,7 +197,7 @@ function sidebar(view, weekFrom) {
 }
 function tabs(view) {
   const t = (v, label, icon) => `<a href="#/${v}" class="${view === v ? 'on' : ''}"${view === v ? ' aria-current="page"' : ''}>${icon}${label}</a>`;
-  return `<nav class="tabs" aria-label="Main">${t('today', 'Today', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('stats', 'Stats', ICON.tabStats)}${t('wins', 'Wins', ICON.tabWins)}${t('clients', 'Clients', ICON.tabClients)}${t('account', 'Account', ICON.tabClients)}</nav>`;
+  return `<nav class="tabs" aria-label="Main">${t('today', 'Today', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('reports', 'Reports', ICON.tabStats)}${t('wins', 'Wins', ICON.tabWins)}${t('clients', 'Clients', ICON.tabClients)}${t('account', 'Account', ICON.tabClients)}</nav>`;
 }
 function timerBar() {
   const t = taskById(S.running.task_id);
@@ -330,6 +330,7 @@ function remindersView() {
 // --- Range helpers (stats + timesheet) ---
 function statsRange() {
   if (S.statsRange === 'week') { const from = addDays(startOfWeek(), 7 * S.statsOffset); return { from, to: addDays(from, 7), label: `Week of ${from.getDate()} ${MONTHS[from.getMonth()]}` }; }
+  if (S.statsRange === 'year') { const y = new Date().getFullYear() + S.statsOffset; const from = new Date(y, 0, 1); return { from, to: new Date(y + 1, 0, 1), label: String(y) }; }
   const from = addMonths(startOfMonth(), S.statsOffset); return { from, to: addMonths(from, 1), label: `${['January','February','March','April','May','June','July','August','September','October','November','December'][from.getMonth()]} ${from.getFullYear()}` };
 }
 
@@ -348,9 +349,12 @@ function statsView() {
   S.entries.forEach((e) => { const t = taskById(e.task_id); const r = t && t.client_id ? rateOf(t.client_id) : null; if (r != null) { rated = true; earnings += (overlap(e, F, T) / 3600) * r; } });
 
   // per-day chart
-  const days = []; for (let d = new Date(from); d < to; d = addDays(d, 1)) days.push(new Date(d));
-  const dayData = days.map((d) => {
-    const a = d.getTime(), b = addDays(d, 1).getTime();
+  const yearMode = S.statsRange === 'year';
+  const buckets = [];
+  if (yearMode) for (let i = 0; i < 12; i++) buckets.push({ d: new Date(from.getFullYear(), i, 1), b: new Date(from.getFullYear(), i + 1, 1).getTime() });
+  else for (let d = new Date(from); d < to; d = addDays(d, 1)) buckets.push({ d: new Date(d), b: addDays(d, 1).getTime() });
+  const dayData = buckets.map(({ d, b }) => {
+    const a = d.getTime();
     const parts = groups.map((g) => ({ color: colorOf(g.id), sec: secondsIn(a, Math.min(b, nowTs()), (e, t) => groupOf(t) === g.id) }));
     parts.push({ color: '#71717A', sec: secondsIn(a, Math.min(b, nowTs()), (e, t) => !groupOf(t)) });
     return { d, parts, sec: parts.reduce((s, p) => s + p.sec, 0) };
@@ -358,7 +362,7 @@ function statsView() {
   const maxSec = Math.max(3600, ...dayData.map((x) => x.sec));
   const monthMode = S.statsRange === 'month';
   const chart = `<div class="chart" role="img" aria-label="Hours per day">${dayData.map((x) => `<div class="day">${!monthMode && x.sec ? `<span class="t">${(x.sec / 3600).toFixed(1).replace(/\.0$/, '')}h</span>` : ''}<div class="stack">${x.parts.filter((p) => p.sec).map((p) => `<div style="height:${Math.round((p.sec / maxSec) * 200)}px;background:${esc(p.color)}" title="${fmtDur(p.sec)}"></div>`).join('')}</div></div>`).join('')}</div>
-    <div class="chart-labels">${dayData.map((x) => `<span>${monthMode ? (x.d.getDate() % 5 === 1 ? x.d.getDate() : '') : DAYS[x.d.getDay()]}</span>`).join('')}</div>`;
+    <div class="chart-labels">${dayData.map((x) => `<span>${yearMode ? MONTHS[x.d.getMonth()] : monthMode ? (x.d.getDate() % 5 === 1 ? x.d.getDate() : '') : DAYS[x.d.getDay()]}</span>`).join('')}</div>`;
 
   // by client tree
   const maxClient = Math.max(1, ...groups.map((g) => secondsIn(F, T, (e, t) => t && descendantIds(g.id).includes(t.client_id))));
@@ -375,11 +379,11 @@ function statsView() {
 
   const workDays = dayData.filter((x) => x.sec > 0).length;
   return `<div class="page-head">
-      <div><h1>Stats</h1><div class="sub">${esc(label)}</div></div>
+      <div><h1>Reports</h1><div class="sub">${esc(label)}</div></div>
       <div class="actions">
         <button class="icon-btn" data-act="stats-prev" aria-label="Previous">${ICON.chevL}</button>
         <button class="icon-btn" data-act="stats-next" aria-label="Next"${S.statsOffset >= 0 ? ' disabled' : ''}>${ICON.chevR}</button>
-        <div class="seg" role="group" aria-label="Range"><button class="${S.statsRange === 'week' ? 'on' : ''}" data-act="range" data-range="week">Week</button><button class="${S.statsRange === 'month' ? 'on' : ''}" data-act="range" data-range="month">Month</button></div>
+        <div class="seg" role="group" aria-label="Range"><button class="${S.statsRange === 'week' ? 'on' : ''}" data-act="range" data-range="week">Week</button><button class="${S.statsRange === 'month' ? 'on' : ''}" data-act="range" data-range="month">Month</button><button class="${S.statsRange === 'year' ? 'on' : ''}" data-act="range" data-range="year">Year</button></div>
         <a class="btn" href="#/timesheet">Timesheet</a>
         <button class="btn" data-act="export">Export CSV</button>
         ${themeBtn()}
@@ -387,8 +391,8 @@ function statsView() {
     </div>
     <div class="kpis">
       <div class="kpi"><span class="label">Total</span><span class="value num">${fmtDur(total)}</span><span class="sub">${byGroup.map((x) => `${esc(x.g.name)} ${fmtDur(x.sec)}`).join(' · ') || 'No time logged'}</span></div>
-      <div class="kpi"><span class="label">Daily average</span><span class="value num">${fmtDur(workDays ? total / workDays : 0)}</span><span class="sub">Over ${workDays} working day${workDays === 1 ? '' : 's'}</span></div>
-      <div class="kpi"><span class="label">Tasks done</span><span class="value num">${doneCount}</span><span class="sub">${S.statsRange === 'week' ? 'This week' : 'This month'}</span></div>
+      <div class="kpi"><span class="label">${yearMode ? 'Monthly' : 'Daily'} average</span><span class="value num">${fmtDur(workDays ? total / workDays : 0)}</span><span class="sub">Over ${workDays} ${yearMode ? 'active month' : 'working day'}${workDays === 1 ? '' : 's'}</span></div>
+      <div class="kpi"><span class="label">Tasks done</span><span class="value num">${doneCount}</span><span class="sub">${({ week: 'This week', month: 'This month', year: 'This year' })[S.statsRange]}</span></div>
       <div class="kpi"><span class="label">Earnings</span><span class="value num">${rated ? money(earnings) : '—'}</span><span class="sub">${rated ? 'Hours × client rate' : 'Set rates in Clients'}</span></div>
     </div>
     <div class="two">
@@ -455,7 +459,7 @@ function clientsView() {
   return `<div class="page-head"><div><h1>Clients</h1><div class="sub">Groups like WS and Freelance, with sub-clients under each</div></div>
     <div class="actions">${themeBtn()}<button class="btn primary" data-act="new-client">${ICON.plus}New group</button></div></div>
     <div class="list">${rows.join('')}</div>
-    <div class="actions"><a class="btn" href="/api/backup">Download backup (JSON)</a><button class="btn" data-act="logout">Log out</button></div>`;
+    <div class="actions"><button class="btn" data-act="logout">Log out</button></div>`;
 }
 
 // --- Modals ---
@@ -554,6 +558,12 @@ function accountView() {
     tfa = `<div class="acct-panel"><h2>Two-step login</h2><p class="muted">Off. Add an authenticator app code to every login.</p>
       <div class="modal-foot"><button class="btn primary" data-act="2fa-setup">Set up 2FA</button></div></div>`;
   }
+  const backupPanel = `<div class="acct-panel"><h2>Backup</h2>
+    <p class="muted">Download everything as one zip: your clients, tasks, time, wins and win proof files.</p>
+    <div class="modal-foot"><a class="btn primary" href="/api/backup.zip">Download backup (zip)</a></div>
+    <form data-form="restore"><label class="field"><span>Restore from a backup zip</span><input class="input" type="file" name="file" accept=".zip,application/zip" required></label>
+    <p class="muted">Restoring replaces all of your current data.</p>
+    <div class="modal-foot"><button class="btn danger">Restore backup</button></div></form></div>`;
   const users = S.users || [];
   const adminPanel = me.is_admin ? `<div class="acct-panel"><h2>Users</h2>
     <ul class="user-list">${users.map((u) => `<li class="row-item">
@@ -563,7 +573,7 @@ function accountView() {
     <form class="inline-form" data-form="new-user"><input class="input" name="username" placeholder="Username" required pattern="[A-Za-z0-9_.\\-]{2,40}"><input class="input" type="password" name="password" placeholder="Password (8+)" minlength="8" required><button class="btn primary">Add user</button></form>
   </div>` : '';
   return `<div class="page-head"><div><h1>Account</h1><div class="sub">Signed in as ${esc(me.username || '')}</div></div></div>
-    <div class="acct-grid">${pwForm}${tfa}</div>${adminPanel}`;
+    <div class="acct-grid">${pwForm}${tfa}${backupPanel}</div>${adminPanel}`;
 }
 
 // --- Login ---
@@ -639,6 +649,19 @@ root.addEventListener('submit', async (ev) => {
     if (kind === 'login2fa') {
       try { await call('POST', '/api/login/2fa', { code: f.code }); } catch (e) { form.querySelector('.error').textContent = e.message; return; }
       S.pending2fa = false; S.authed = true; await refresh(); return;
+    }
+    if (kind === 'restore') {
+      const file = form.querySelector('input[type=file]')?.files?.[0];
+      if (!file) return toast('Choose a backup zip first');
+      if (!confirm('Restore this backup? It replaces all of your current data.')) return;
+      try {
+        const res = await fetch('/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file, credentials: 'same-origin' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not restore that backup');
+        form.reset();
+        await refresh(0);
+        return toast(`Restored ${data.clients} clients, ${data.tasks} tasks, ${data.wins} wins`);
+      } catch (e) { return toastErr(e); }
     }
     if (kind === 'password') { form.reset(); return act(call('POST', '/api/me/password', { current: f.current, next: f.next }), 'Password changed'); }
     if (kind === '2fa-enable') return act(call('POST', '/api/me/2fa/enable', { code: f.code }).then(() => { S.twofaSetup = null; }), 'Two-step login is on');

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { writeZip, readZip } = require('./lib/zip');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -17,6 +18,8 @@ const SESSION_DAYS = 30;
 const MIN_PASSWORD = 8;
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');          // win proof files, one folder per user
 const MAX_UPLOAD = 10 * 1024 * 1024;
+const MAX_RESTORE = 200 * 1024 * 1024;                       // a whole backup zip
+const PROOF_NAME = /^[a-f0-9]{32}\.(png|jpg|gif|webp|pdf)$/;
 const WIN_FILE_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'application/pdf': '.pdf' };
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -254,13 +257,13 @@ const winOwned = (id, uid) => db.prepare('SELECT * FROM wins WHERE id = ? AND us
 const removeWinFile = (w) => { if (w && w.proof_file) fs.rmSync(path.join(UPLOAD_DIR, String(w.user_id), w.proof_file), { force: true }); };
 const cleanProofUrl = (v) => { const s = cleanText(v, 500); need(!s || /^https?:\/\//i.test(s), 'Proof link must start with http:// or https://'); return s; };
 // Reads a raw request body (for file uploads) and stops at `max` bytes.
-function readRaw(req, max) {
+function readRaw(req, max, tooBigMsg = 'That file is over 10 MB') {
   return new Promise((resolve, reject) => {
     const chunks = []; let size = 0, tooBig = false;
     req.on('data', (c) => {
       if (tooBig) return;
       size += c.length;
-      if (size > max) { tooBig = true; reject(new HttpError(413, 'That file is over 10 MB')); return; }
+      if (size > max) { tooBig = true; reject(new HttpError(413, tooBigMsg)); return; }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
@@ -281,6 +284,99 @@ function getState(uid) {
 }
 function stopRunning(uid, at = now()) {
   db.prepare('UPDATE entries SET end_ts = ? WHERE end_ts IS NULL AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)').run(at, uid);
+}
+
+// ---------- Backup and restore ----------
+function backupDump(uid) {
+  return {
+    app: 'worklog',
+    version: 2,
+    exported_at: new Date().toISOString(),
+    clients: plain(db.prepare('SELECT * FROM clients WHERE user_id = ?').all(uid)),
+    tasks: plain(db.prepare('SELECT * FROM tasks WHERE user_id = ?').all(uid)),
+    entries: plain(db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?').all(uid)),
+    wins: plain(db.prepare('SELECT * FROM wins WHERE user_id = ? ORDER BY date, id').all(uid)),
+  };
+}
+
+// Replaces this user's data with the contents of a backup zip. Ids are remapped, so other users are untouched.
+function restoreBackup(uid, buf) {
+  let files;
+  try { files = readZip(buf); } catch { throw new HttpError(400, 'That is not a Worklog backup zip'); }
+  let dump;
+  try { dump = JSON.parse(files.get('worklog-backup.json').toString('utf8')); } catch { throw new HttpError(400, 'That backup has no worklog-backup.json inside'); }
+  const rows = (k) => (Array.isArray(dump[k]) ? dump[k] : []);
+  const clients = rows('clients'), tasks = rows('tasks'), entries = rows('entries'), wins = rows('wins');
+  const proofs = new Map();
+  for (const w of wins) {
+    if (!w.proof_file) continue;
+    need(PROOF_NAME.test(w.proof_file), 'That backup has a proof file with a bad name');
+    const data = files.get('uploads/' + w.proof_file);
+    need(data, 'A proof file is missing from that backup');
+    proofs.set(w.proof_file, data);
+  }
+
+  const dir = path.join(UPLOAD_DIR, String(uid));
+  const oldProofs = db.prepare('SELECT proof_file FROM wins WHERE user_id = ? AND proof_file IS NOT NULL').all(uid).map((r) => r.proof_file);
+  const written = [];
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM clients WHERE user_id = ?').run(uid);   // sub-clients cascade; tasks keep, unlinked
+    db.prepare('DELETE FROM tasks WHERE user_id = ?').run(uid);     // entries cascade
+    db.prepare('DELETE FROM wins WHERE user_id = ?').run(uid);
+
+    const clientIds = new Map();
+    const insClient = db.prepare('INSERT INTO clients (user_id, name, parent_id, color, rate, archived, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    let pending = clients;
+    while (pending.length) {   // parents before children
+      const later = [];
+      for (const c of pending) {
+        if (c.parent_id != null && !clientIds.has(c.parent_id)) { later.push(c); continue; }
+        const r = insClient.run(uid, String(c.name ?? ''), c.parent_id != null ? clientIds.get(c.parent_id) : null, c.color ?? null, c.rate ?? null, c.archived ? 1 : 0, c.created_at ?? now());
+        clientIds.set(c.id, Number(r.lastInsertRowid));
+      }
+      if (later.length === pending.length) throw new Error('Client parent missing');
+      pending = later;
+    }
+
+    const taskIds = new Map();
+    const insTask = db.prepare('INSERT INTO tasks (user_id, title, client_id, status, due_date, notes, position, created_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const t of tasks) {
+      const r = insTask.run(uid, String(t.title ?? ''), t.client_id != null ? clientIds.get(t.client_id) ?? null : null,
+        ['todo', 'doing', 'done'].includes(t.status) ? t.status : 'todo', t.due_date ?? null, t.notes ?? null, Number(t.position) || 0, t.created_at ?? now(), t.done_at ?? null);
+      taskIds.set(t.id, Number(r.lastInsertRowid));
+    }
+
+    const insEntry = db.prepare('INSERT INTO entries (task_id, start_ts, end_ts, note) VALUES (?, ?, ?, ?)');
+    for (const e of entries) {
+      if (!taskIds.has(e.task_id)) continue;
+      need(Number.isFinite(Number(e.start_ts)), 'That backup has a time entry with no start');
+      insEntry.run(taskIds.get(e.task_id), Number(e.start_ts), e.end_ts ?? null, e.note ?? null);
+    }
+
+    const insWin = db.prepare('INSERT INTO wins (user_id, date, what, result, proof_url, proof_file, proof_name, proof_type, stakeholders, company_goal, feedback, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const w of wins) {
+      insWin.run(uid, String(w.date ?? ''), String(w.what ?? ''), w.result ?? null, w.proof_url ?? null, w.proof_file ?? null,
+        w.proof_name ?? null, w.proof_type ?? null, w.stakeholders ?? null, w.company_goal ?? null, w.feedback ?? null, w.created_at ?? now());
+    }
+
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [name, data] of proofs) {
+      const full = path.join(dir, name);
+      fs.writeFileSync(full, data, { mode: 0o600 });
+      written.push(full);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    written.forEach((f) => fs.rmSync(f, { force: true }));
+    if (err instanceof HttpError) throw err;
+    console.error(err);
+    throw new HttpError(400, 'That backup could not be restored. Check it is a Worklog backup zip.');
+  }
+  // Drop proof files that the restored data no longer uses.
+  for (const name of oldProofs) if (!proofs.has(name)) fs.rmSync(path.join(dir, name), { force: true });
+  return { ok: true, clients: clients.length, tasks: tasks.length, entries: entries.length, wins: wins.length };
 }
 
 // ---------- Routes ----------
@@ -583,16 +679,23 @@ async function api(req, res, url) {
     }
   }
 
-  // Full backup (your data only). Win proof files are not inside the JSON; they sit in data/uploads.
+  // Full backup (your data only). JSON holds the rows; the zip adds the win proof files.
   if (p === '/api/backup' && m === 'GET') {
-    const dump = {
-      exported_at: new Date().toISOString(),
-      clients: plain(db.prepare('SELECT * FROM clients WHERE user_id = ?').all(uid)),
-      tasks: plain(db.prepare('SELECT * FROM tasks WHERE user_id = ?').all(uid)),
-      entries: plain(db.prepare('SELECT e.* FROM entries e JOIN tasks t ON t.id = e.task_id WHERE t.user_id = ?').all(uid)),
-      wins: plain(db.prepare('SELECT * FROM wins WHERE user_id = ? ORDER BY date, id').all(uid)),
-    };
-    return send(res, 200, dump, { 'Content-Disposition': 'attachment; filename="worklog-backup.json"' });
+    return send(res, 200, backupDump(uid), { 'Content-Disposition': 'attachment; filename="worklog-backup.json"' });
+  }
+  if (p === '/api/backup.zip' && m === 'GET') {
+    const dump = backupDump(uid);
+    const files = [{ name: 'worklog-backup.json', data: Buffer.from(JSON.stringify(dump, null, 2)) }];
+    for (const w of dump.wins) {
+      if (!w.proof_file) continue;
+      const full = path.join(UPLOAD_DIR, String(uid), w.proof_file);
+      if (fs.existsSync(full)) files.push({ name: 'uploads/' + w.proof_file, data: fs.readFileSync(full) });
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    return send(res, 200, writeZip(files), { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="worklog-backup-${stamp}.zip"`, 'Cache-Control': 'no-store' });
+  }
+  if (p === '/api/restore' && m === 'POST') {
+    return send(res, 200, restoreBackup(uid, await readRaw(req, MAX_RESTORE, 'That backup is over 200 MB')));
   }
 
   throw new HttpError(404, 'Not found');
