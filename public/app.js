@@ -10,6 +10,9 @@ const S = {
   statsRange: 'week', statsOffset: 0,
   sheetOffset: 0,
   modal: null,           // { kind, id?, preset? }
+  tokens: null,          // API token metadata; never holds a raw token
+  tokensError: null,
+  newToken: null,        // { id, label, token } shown once after create; memory only
 };
 const root = document.getElementById('root');
 const isPhone = () => matchMedia('(max-width: 900px)').matches;
@@ -20,6 +23,7 @@ const pad = (n) => String(n).padStart(2, '0');
 function fmtDur(sec) { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60); return `${h}h ${pad(m)}m`; }
 function fmtClock(sec) { sec = Math.max(0, Math.floor(sec)); return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`; }
 const fmtTime = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fmtWhen = (ts) => { if (!ts) return 'Never'; const d = new Date(ts); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${fmtTime(ts)}`; };
 const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const fmtDay = (iso) => { const d = new Date(iso + 'T00:00:00'); return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -78,7 +82,7 @@ function clientOptions(selected, { exclude = [], allowNone = true, noneLabel = '
 // ---------- API ----------
 async function call(method, url, body) {
   const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
-  if (res.status === 401 && !url.startsWith('/api/login')) { S.authed = false; render(); throw new Error('Not logged in'); }
+  if (res.status === 401 && !url.startsWith('/api/login')) { S.authed = false; S.newToken = null; S.tokens = null; S.tokensError = null; render(); throw new Error('Not logged in'); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Something went wrong');
   return data;
@@ -142,7 +146,10 @@ const themeBtn = () => { const dark = document.documentElement.dataset.theme ===
 // ---------- Routing ----------
 const VIEWS = ['today', 'board', 'timesheet', 'reports', 'wins', 'reminders', 'clients', 'account'];
 function currentView() { const h = location.hash.replace(/^#\/?/, ''); const v = h === 'stats' ? 'reports' : h; return VIEWS.includes(v) ? v : isPhone() ? 'today' : 'board'; }
-window.addEventListener('hashchange', () => render());
+window.addEventListener('hashchange', () => {
+  if (currentView() !== 'account') S.newToken = null;
+  render();
+});
 
 // ---------- Render ----------
 function render() {
@@ -573,7 +580,75 @@ function accountView() {
     <form class="inline-form" data-form="new-user"><input class="input" name="username" placeholder="Username" required pattern="[A-Za-z0-9_.\\-]{2,40}"><input class="input" type="password" name="password" placeholder="Password (8+)" minlength="8" required><button class="btn primary">Add user</button></form>
   </div>` : '';
   return `<div class="page-head"><div><h1>Account</h1><div class="sub">Signed in as ${esc(me.username || '')}</div></div></div>
-    <div class="acct-grid">${pwForm}${tfa}${backupPanel}</div>${adminPanel}`;
+    <div class="acct-grid">${pwForm}${tfa}${backupPanel}</div>${tokenPanel()}${adminPanel}`;
+}
+function tokenPanel() {
+  ensureTokens();
+  const once = S.newToken ? `<div class="token-once" role="status">
+      <p><strong>Copy this token now.</strong> It will not be shown again.</p>
+      <div class="token-once-row">
+        <input class="input token-value" readonly spellcheck="false" autocomplete="off" value="${esc(S.newToken.token)}" aria-label="New API token" data-focus-key="new-token">
+        <button type="button" class="btn primary" data-act="copy-token">Copy</button>
+        <button type="button" class="btn" data-act="dismiss-token">Done</button>
+      </div>
+    </div>` : '';
+  let list;
+  if (S.tokensError) {
+    list = `<div class="empty">${esc(S.tokensError)} <button type="button" class="btn sm" data-act="retry-tokens">Try again</button></div>`;
+  } else if (S.tokens == null) {
+    list = `<div class="muted">Loading tokens…</div>`;
+  } else if (!S.tokens.length) {
+    list = `<div class="empty">No tokens yet. Create one to connect Flight Deck or another app.</div>`;
+  } else {
+    list = `<ul class="token-list">${S.tokens.map((t) => `<li class="token-row">
+        <div class="grow"><strong>${esc(t.label)}</strong>
+          <div class="token-meta">Created ${esc(fmtWhen(t.created_at))} · Last used ${esc(fmtWhen(t.last_used_at))}</div></div>
+        <button type="button" class="btn sm danger" data-act="revoke-token" data-id="${t.id}">Revoke</button>
+      </li>`).join('')}</ul>`;
+  }
+  return `<div class="acct-panel token-panel"><h2>API tokens</h2>
+    <p class="muted">Create a personal token so another app, such as Flight Deck, can use Worklog without your password or 2FA code. Treat a token like a password.</p>
+    ${once}
+    <form class="inline-form" data-form="new-token">
+      <input class="input" name="label" maxlength="60" placeholder="Flight Deck" aria-label="Token label" data-focus-key="token-label">
+      <button class="btn primary">Create token</button>
+    </form>
+    ${list}
+  </div>`;
+}
+let pendingTokens = false;
+function ensureTokens() {
+  if (S.tokens != null || S.tokensError || pendingTokens) return;
+  pendingTokens = true;
+  call('GET', '/api/me/tokens').then((tokens) => {
+    const draft = root.querySelector('[data-focus-key="token-label"]')?.value;
+    S.tokens = tokens; S.tokensError = null;
+    if (currentView() === 'account') {
+      render();
+      const input = root.querySelector('[data-focus-key="token-label"]');
+      if (input && draft) input.value = draft;
+    }
+  }).catch((e) => {
+    S.tokensError = e.message || 'Could not load tokens';
+    if (currentView() === 'account') render();
+    toastErr(e);
+  }).finally(() => { pendingTokens = false; });
+}
+async function copyNewToken() {
+  const value = S.newToken?.token;
+  if (!value) return;
+  const input = root.querySelector('.token-value');
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
+    else throw new Error('clipboard unavailable');
+    toast('Token copied');
+  } catch {
+    if (input) { input.focus(); input.select(); input.setSelectionRange(0, value.length); }
+    try {
+      if (document.execCommand('copy')) { toast('Token copied'); return; }
+    } catch {}
+    toast('Select the token and copy it');
+  }
 }
 
 // --- Login ---
@@ -621,8 +696,22 @@ root.addEventListener('click', async (ev) => {
     case 'sheet-prev': S.sheetOffset--; return render();
     case 'sheet-next': S.sheetOffset = Math.min(0, S.sheetOffset + 1); return render();
     case 'export': return exportCsv();
-    case 'logout': await call('POST', '/api/logout').catch(() => {}); Object.assign(S, { authed: false, pending2fa: false, twofaSetup: null, me: null, users: null }); return render();
+    case 'logout': await call('POST', '/api/logout').catch(() => {}); Object.assign(S, { authed: false, pending2fa: false, twofaSetup: null, me: null, users: null, tokens: null, tokensError: null, newToken: null }); return render();
     case '2fa-setup': return act(call('POST', '/api/me/2fa/setup').then((r) => { S.twofaSetup = r; }));
+    case 'copy-token': return copyNewToken();
+    case 'dismiss-token': S.newToken = null; return render();
+    case 'retry-tokens': S.tokens = null; S.tokensError = null; return render();
+    case 'revoke-token': {
+      const tok = (S.tokens || []).find((t) => t.id === Number(el.dataset.id));
+      if (!confirm(`Revoke the token “${tok?.label || 'this token'}”? Apps using it will stop working.`)) return;
+      try {
+        await call('DELETE', `/api/me/tokens/${el.dataset.id}`);
+        if (S.newToken && S.newToken.id === Number(el.dataset.id)) S.newToken = null;
+        S.tokens = await call('GET', '/api/me/tokens');
+        render();
+        return toast('Token revoked');
+      } catch (e) { return toastErr(e); }
+    }
     case 'delete-user': if (confirm('Delete this user and all their clients, tasks and time?')) return act(call('DELETE', `/api/users/${el.dataset.id}`), 'User deleted'); return;
     case 'delete-task': if (confirm('Delete this task and all its logged time?')) { const id = S.modal.id; S.modal = null; return act(call('DELETE', `/api/tasks/${id}`), 'Task deleted'); } return;
     case 'delete-client': if (confirm('Delete this client and its sub-clients? Their tasks stay, with no client.')) { const id = S.modal.id; S.modal = null; if (S.filter === String(id)) S.filter = ''; return act(call('DELETE', `/api/clients/${id}`), 'Client deleted'); } return;
@@ -664,6 +753,18 @@ root.addEventListener('submit', async (ev) => {
       } catch (e) { return toastErr(e); }
     }
     if (kind === 'password') { form.reset(); return act(call('POST', '/api/me/password', { current: f.current, next: f.next }), 'Password changed'); }
+    if (kind === 'new-token') {
+      const made = await call('POST', '/api/me/tokens', { label: f.label });
+      S.newToken = { id: made.id, label: made.label, token: made.token };
+      try {
+        S.tokens = await call('GET', '/api/me/tokens');
+        S.tokensError = null;
+      } catch (e) { S.tokensError = e.message || 'Could not load tokens'; }
+      form.reset();
+      render();
+      root.querySelector('.token-value')?.focus();
+      return;
+    }
     if (kind === '2fa-enable') return act(call('POST', '/api/me/2fa/enable', { code: f.code }).then(() => { S.twofaSetup = null; }), 'Two-step login is on');
     if (kind === '2fa-disable') return act(call('POST', '/api/me/2fa/disable', { password: f.password }), 'Two-step login is off');
     if (kind === 'new-user') { form.reset(); return act(call('POST', '/api/users', { username: f.username, password: f.password }), 'User added'); }

@@ -285,3 +285,30 @@ test('personal API token: create with a browser login, use as Bearer, revoke', a
   const after = await fetch(BASE + '/api/state', { headers: { Authorization: `Bearer ${token}` } });
   assert.strictEqual(after.status, 401);
 });
+
+test('token create defaults the label and list returns metadata only', async () => {
+  const made = await req('POST', '/api/me/tokens', {});
+  assert.strictEqual(made.status, 201);
+  assert.strictEqual(made.data.label, 'Flight Deck');
+  assert.ok(made.data.token);
+  const list = await req('GET', '/api/me/tokens');
+  const row = list.data.find((t) => t.id === made.data.id);
+  assert.ok(row);
+  assert.strictEqual(row.label, 'Flight Deck');
+  assert.ok(row.created_at);
+  assert.strictEqual(row.last_used_at, null);
+  assert.ok(!('token' in row));
+  assert.ok(!JSON.stringify(list.data).includes(made.data.token));
+  await req('DELETE', `/api/me/tokens/${made.data.id}`);
+});
+
+test('account UI can manage API tokens without storing the raw value', async () => {
+  const js = await (await fetch(BASE + '/app.js')).text();
+  assert.match(js, /API tokens/);
+  assert.match(js, /\/api\/me\/tokens/);
+  assert.match(js, /will not be shown again/);
+  assert.match(js, /data-act="copy-token"/);
+  assert.match(js, /data-act="revoke-token"/);
+  assert.doesNotMatch(js, /localStorage\.setItem\([^)]*token/i);
+  assert.doesNotMatch(js, /sessionStorage/);
+});
