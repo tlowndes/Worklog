@@ -182,6 +182,8 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
   .tabs a.on { color: var(--ink); font-weight: 700; }
   .bar-row .name { width: 110px; }
   .kpi .value { font-size: 26px; }
+  .token-once-row .btn { flex: 1 1 120px; }
+  .token-row .btn { width: 100%; }
 }
 
 /* Account and users */
@@ -193,6 +195,16 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
 .inline-form .input { flex: 1 1 140px; min-width: 0; }
 .user-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; }
 .user-list li { flex-wrap: wrap; }
+.token-panel { margin-top: 16px; }
+.token-once { padding: 12px; border-radius: 10px; background: var(--col); display: flex; flex-direction: column; gap: 10px; }
+.token-once p { margin: 0; }
+.token-once-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.token-once-row .input { flex: 1 1 180px; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+.token-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 0; }
+.token-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; background: var(--bg); border-radius: 10px; }
+.token-row .grow { flex: 1; min-width: 140px; }
+.token-row strong { font-weight: 600; overflow-wrap: anywhere; }
+.token-meta { margin-top: 3px; font-size: 12px; color: var(--muted); }
 
 /* Wins: Friday nudge, win rows, proof file */
 .nudge { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; margin-bottom: 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }

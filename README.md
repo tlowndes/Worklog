@@ -44,7 +44,8 @@ APP_PASSWORD=your-password npm start
 
 Log in with a username and password. The first admin is created from `APP_PASSWORD` the first time the app starts (username `admin`, or set `ADMIN_USERNAME`). After that you can remove `APP_PASSWORD`.
 
-- **Account** (in the menu): change your password, and turn on 2FA with an authenticator app (TOTP). With 2FA on, every login also asks for a 6-digit code.
+- **Account** (in the menu): change your password, turn on 2FA with an authenticator app (TOTP), and create or revoke personal API tokens. With 2FA on, every login also asks for a 6-digit code.
+- **API tokens** (on the Account page): create a token for another app such as Flight Deck. Copy it when it appears; it is shown only once. Send it as `Authorization: Bearer <token>`. Revoke a token to stop that app. Tokens can only be managed while signed in with a browser.
 - **Users** (admins only, on the Account page): add users, reset their passwords and delete them. Each user only sees their own clients, tasks and time. Admins can't see other users' data either. Wins and their uploaded proof files are private the same way.
 
 ## Settings
