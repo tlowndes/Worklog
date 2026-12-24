@@ -614,6 +614,21 @@ async function api(req, res, url) {
     db.prepare("UPDATE tasks SET status = 'doing', done_at = NULL WHERE id = ? AND user_id = ? AND status = 'todo'").run(id, uid);
     return send(res, 200, { ok: true });
   }
+  // Set a task's status (todo, doing or done). Marking it done stops its timer; its hours are kept.
+  if ((mm = p.match(/^\/api\/tasks\/(\d+)\/status$/)) && m === 'POST') {
+    const id = Number(mm[1]);
+    need(taskOwned(id, uid), 'Task not found');
+    const b = await readBody(req);
+    need(['todo', 'doing', 'done'].includes(b.status), 'Status must be todo, doing or done');
+    const cur = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    db.prepare('UPDATE tasks SET status = ?, done_at = ? WHERE id = ? AND user_id = ?')
+      .run(b.status, b.status === 'done' ? (cur.done_at || now()) : null, id, uid);
+    if (b.status === 'done') {
+      const run = db.prepare('SELECT task_id FROM entries WHERE end_ts IS NULL AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)').get(uid);
+      if (run && run.task_id === id) stopRunning(uid);
+    }
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/timer/stop' && m === 'POST') { stopRunning(uid); return send(res, 200, { ok: true }); }
 
   // Time entries
