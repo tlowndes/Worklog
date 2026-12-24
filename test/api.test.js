@@ -256,3 +256,32 @@ test('backup zip holds the data and proof files; restore brings them back', asyn
   assert.ok((await req('GET', '/api/state')).data.clients.some((c) => c.name === 'Ruth only'), 'ruth keeps her data');
   await req('POST', '/api/login', { username: 'admin', password: 'secret' });
 });
+
+test('personal API token: create with a browser login, use as Bearer, revoke', async () => {
+  const made = await req('POST', '/api/me/tokens', { label: 'Flight Deck' });
+  assert.strictEqual(made.status, 201);
+  const token = made.data.token;
+  assert.ok(token && token.length > 30);
+
+  // The token signs in to the API without a cookie
+  const state = await fetch(BASE + '/api/state', { headers: { Authorization: `Bearer ${token}` } });
+  assert.strictEqual(state.status, 200);
+
+  // A token cannot create or list tokens
+  const viaToken = await fetch(BASE + '/api/me/tokens', { headers: { Authorization: `Bearer ${token}` } });
+  assert.strictEqual(viaToken.status, 400);
+
+  // Wrong token is refused
+  const bad = await fetch(BASE + '/api/state', { headers: { Authorization: 'Bearer nope' } });
+  assert.strictEqual(bad.status, 401);
+
+  // Listing never shows the secret
+  const list = await req('GET', '/api/me/tokens');
+  assert.ok(list.data.length >= 1);
+  assert.ok(!JSON.stringify(list.data).includes(token));
+
+  // Revoke, then it stops working
+  await req('DELETE', `/api/me/tokens/${made.data.id}`);
+  const after = await fetch(BASE + '/api/state', { headers: { Authorization: `Bearer ${token}` } });
+  assert.strictEqual(after.status, 401);
+});

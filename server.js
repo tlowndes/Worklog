@@ -47,6 +47,14 @@ CREATE TABLE IF NOT EXISTS users (
   totp_enabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS clients (
   id INTEGER PRIMARY KEY,
   user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -203,7 +211,16 @@ function cookieValue(req, name) {
   const c = (req.headers.cookie || '').split(';').map((s) => s.trim()).find((s) => s.startsWith(name + '='));
   return c ? c.slice(name.length + 1) : null;
 }
+const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
 function currentUser(req) {
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ')) {
+    // Personal API token (for Flight Deck). Only the hash is stored.
+    const row = db.prepare('SELECT user_id FROM api_tokens WHERE token_hash = ?').get(hashToken(auth.slice(7).trim()));
+    if (!row) return null;
+    db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?').run(now(), hashToken(auth.slice(7).trim()));
+    return db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) || null;
+  }
   const parts = readToken(cookieValue(req, COOKIE));
   if (!parts || parts.length !== 2 || !(Number(parts[1]) > now())) return null;
   return db.prepare('SELECT * FROM users WHERE id = ?').get(Number(parts[0])) || null;
@@ -430,6 +447,26 @@ async function api(req, res, url) {
 
   // Own account
   if (p === '/api/me' && m === 'GET') return send(res, 200, publicUser(user));
+
+  // Personal API tokens. Created and revoked from a browser login only, never with a token.
+  if (p === '/api/me/tokens' && m === 'GET') {
+    need(!req.headers.authorization, 'Sign in with a browser to manage tokens');
+    return send(res, 200, plain(db.prepare('SELECT id, label, created_at, last_used_at FROM api_tokens WHERE user_id = ? ORDER BY id').all(uid)));
+  }
+  if (p === '/api/me/tokens' && m === 'POST') {
+    need(!req.headers.authorization, 'Sign in with a browser to manage tokens');
+    const b = await readBody(req);
+    const label = cleanText(b.label, 60) || 'Flight Deck';
+    const token = crypto.randomBytes(32).toString('base64url');
+    const r = db.prepare('INSERT INTO api_tokens (user_id, label, token_hash, created_at) VALUES (?, ?, ?, ?)').run(uid, label, hashToken(token), now());
+    // The token is shown once. Only its hash is kept.
+    return send(res, 201, { id: Number(r.lastInsertRowid), label, token });
+  }
+  if ((mm = p.match(/^\/api\/me\/tokens\/(\d+)$/)) && m === 'DELETE') {
+    need(!req.headers.authorization, 'Sign in with a browser to manage tokens');
+    db.prepare('DELETE FROM api_tokens WHERE id = ? AND user_id = ?').run(Number(mm[1]), uid);
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/me/password' && m === 'POST') {
     const b = await readBody(req);
     need(verifyPassword(String(b.current || ''), user.password_hash), 'Current password is wrong');
