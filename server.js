@@ -739,6 +739,19 @@ async function api(req, res, url) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon' };
+// Short content hashes so index.html can point at app.js?v=… and styles.css?v=… after a deploy.
+const assetVersion = (name) => crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC_DIR, name))).digest('hex').slice(0, 8);
+const ASSET_VERSION = Object.fromEntries(
+  fs.readdirSync(PUBLIC_DIR).filter((f) => /\.(js|css)$/.test(f)).map((f) => [f, assetVersion(f)]),
+);
+function htmlWithAssetVersions(html) {
+  let out = html.toString('utf8');
+  for (const [name, v] of Object.entries(ASSET_VERSION)) out = out.replaceAll(`"${name}"`, `"${name}?v=${v}"`);
+  return out;
+}
+function sendIndex(res, html) {
+  send(res, 200, htmlWithAssetVersions(html), { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
+}
 function serveStatic(req, res, url) {
   let rel = decodeURIComponent(url.pathname);
   if (rel === '/') rel = '/index.html';
@@ -747,8 +760,9 @@ function serveStatic(req, res, url) {
   fs.readFile(file, (err, buf) => {
     if (err) {
       // SPA fallback
-      return fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (e2, html) => e2 ? send(res, 404, 'Not found') : send(res, 200, html, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' }));
+      return fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (e2, html) => e2 ? send(res, 404, 'Not found') : sendIndex(res, html));
     }
+    if (path.basename(file) === 'index.html') return sendIndex(res, buf);
     send(res, 200, buf, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
   });
 }
