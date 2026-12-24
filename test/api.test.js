@@ -312,3 +312,28 @@ test('account UI can manage API tokens without storing the raw value', async () 
   assert.doesNotMatch(js, /localStorage\.setItem\([^)]*token/i);
   assert.doesNotMatch(js, /sessionStorage/);
 });
+
+test('static text assets are not cached and index.html versions app.js and styles.css', async () => {
+  for (const url of ['/', '/app.js', '/styles.css']) {
+    const res = await fetch(BASE + url);
+    assert.strictEqual(res.status, 200, url);
+    assert.strictEqual(res.headers.get('cache-control'), 'no-cache', url);
+  }
+
+  const html = await (await fetch(BASE + '/')).text();
+  const jsRef = html.match(/src="(app\.js\?v=[0-9a-f]+)"/);
+  const cssRef = html.match(/href="(styles\.css\?v=[0-9a-f]+)"/);
+  assert.ok(jsRef, 'index.html references versioned app.js');
+  assert.ok(cssRef, 'index.html references versioned styles.css');
+  assert.doesNotMatch(html, /src="app\.js"/);
+  assert.doesNotMatch(html, /href="styles\.css"/);
+
+  const js = await fetch(BASE + '/' + jsRef[1]);
+  const css = await fetch(BASE + '/' + cssRef[1]);
+  assert.strictEqual(js.status, 200);
+  assert.strictEqual(css.status, 200);
+  assert.strictEqual(js.headers.get('cache-control'), 'no-cache');
+  assert.strictEqual(css.headers.get('cache-control'), 'no-cache');
+  assert.strictEqual(await js.text(), fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8'));
+  assert.strictEqual(await css.text(), fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8'));
+});
