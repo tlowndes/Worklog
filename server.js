@@ -768,8 +768,9 @@ function serveStatic(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
   try {
+    let url;
+    try { url = new URL(req.url, 'http://localhost'); } catch { throw new HttpError(400, 'Invalid URL'); }
     if (url.pathname === '/healthz') return send(res, 200, 'ok');
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');
