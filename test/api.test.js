@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const http = require('node:http');
 
 const PORT = 3999;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -27,9 +28,35 @@ before(async () => {
 });
 after(() => { proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
 
+function rawGet(requestPath) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port: PORT, path: requestPath, method: 'GET' }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => {
+        let data; try { data = JSON.parse(text); } catch { data = text; }
+        resolve({ status: res.statusCode, data });
+      });
+    });
+    r.on('error', reject);
+    r.end();
+  });
+}
+
 test('rejects without login and with a wrong password', async () => {
   assert.strictEqual((await req('GET', '/api/state')).status, 401);
   assert.strictEqual((await req('POST', '/api/login', { password: 'nope' })).status, 401);
+});
+
+test('malformed request URLs return 400 and leave the server healthy', async () => {
+  for (const requestPath of ['//', '///', 'http://[', 'http://']) {
+    const res = await rawGet(requestPath);
+    assert.strictEqual(res.status, 400, requestPath);
+    assert.strictEqual(res.data.error, 'Invalid URL', requestPath);
+  }
+  assert.strictEqual(proc.exitCode, null, 'server process is still running');
+  assert.strictEqual((await fetch(BASE + '/healthz')).status, 200);
+  assert.strictEqual((await req('GET', '/api/state')).status, 401);
 });
 
 test('full flow: clients, tasks, timer, entries', async () => {
