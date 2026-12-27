@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { parseFeed, isPrivateAddress } = require('../lib/feeds');
+const { parseFeed, isPrivateAddress, redditSubreddit, parseRedditListing } = require('../lib/feeds');
 
 test('parses RSS items with CDATA, entities and dates', () => {
   const xml = '<rss><channel><item><title><![CDATA[Hello &amp; welcome]]></title><link>https://a.example/1</link><pubDate>Thu, 25 Dec 2026 08:00:00 GMT</pubDate></item></channel></rss>';
@@ -25,4 +25,23 @@ test('ignores items without a title and honours the limit', () => {
 test('flags loopback, private and link-local addresses', () => {
   for (const a of ['10.1.2.3', '127.0.0.1', '192.168.0.5', '172.20.1.1', '169.254.1.1', '::1', 'fd00::1', 'fe80::1', '::ffff:192.168.1.1']) assert.ok(isPrivateAddress(a), a);
   for (const a of ['8.8.8.8', '1.1.1.1', '2606:4700::1']) assert.ok(!isPrivateAddress(a), a);
+});
+
+test('Reddit: finds the subreddit from RSS or listing addresses', () => {
+  assert.strictEqual(redditSubreddit('https://www.reddit.com/r/selfhosted/.rss'), 'selfhosted');
+  assert.strictEqual(redditSubreddit('https://old.reddit.com/r/UI_Design/'), 'UI_Design');
+  assert.strictEqual(redditSubreddit('https://example.com/r/selfhosted'), null);
+  assert.strictEqual(redditSubreddit('https://www.reddit.com/user/someone'), null);
+});
+
+test('Reddit: drops adult posts from a listing', () => {
+  const json = { data: { children: [
+    { data: { title: 'Safe post', over_18: false, permalink: '/r/selfhosted/comments/abc/safe/', created_utc: 1798200000 } },
+    { data: { title: 'Adult post', over_18: true, permalink: '/r/selfhosted/comments/def/adult/', created_utc: 1798200000 } },
+    { data: { title: 'Bad permalink', over_18: false, permalink: 'https://evil.example/x' } },
+  ] } };
+  const items = parseRedditListing(json);
+  assert.deepStrictEqual(items.map((i) => i.title), ['Safe post', 'Bad permalink']);
+  assert.strictEqual(items[0].link, 'https://www.reddit.com/r/selfhosted/comments/abc/safe/');
+  assert.strictEqual(items[1].link, '');
 });
