@@ -413,7 +413,7 @@ function restoreBackup(uid, buf) {
 
 // ---------- Project status and news sources ----------
 const CLIENT_STATUSES = ['active', 'paused', 'idea', 'done'];
-const FEED_TOPICS = ['Tech', 'SEO', 'Marketing', 'Other'];
+const FEED_TOPICS = ['Tech', 'SEO', 'Marketing', 'Design', 'AI', 'Gaming', 'News', 'Reddit', 'Other'];
 const NEWS_TTL = 3 * 60 * 60e3;             // each source is fetched at most every three hours
 const newsCache = new Map();                 // feed id -> { url, at, items, error }
 

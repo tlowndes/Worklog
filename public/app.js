@@ -392,7 +392,7 @@ function homeView() {
 function newsView() {
   ensureNews();
   const news = S.news;
-  const topics = ['All', 'Tech', 'SEO', 'Marketing', 'Design', 'AI'];
+  const topics = ['All', 'Tech', 'SEO', 'Marketing', 'Design', 'AI', 'Gaming', 'News', 'Reddit'];
   const items = news ? news.items.filter((i) => S.newsTopic === 'All' || i.topic === S.newsTopic) : [];
   const errs = new Map(((news && news.sources) || []).map((s) => [s.id, s]));
   const list = !news ? '<div class="empty">Loading headlines…</div>' : items.map(newsItemHtml).join('') || '<div class="empty">No headlines yet. Add a source below, or switch one on.</div>';
@@ -421,7 +421,7 @@ function newsView() {
       </form></div>
       <div class="muted" style="font-size:12px;margin-top:8px">Worklog checks each source every three hours. A site's RSS or Atom feed address works best.</div></section>`;
 }
-const FEED_TOPICS_UI = ['Tech', 'SEO', 'Marketing', 'Other'];
+const FEED_TOPICS_UI = ['Tech', 'SEO', 'Marketing', 'Design', 'AI', 'Gaming', 'News', 'Reddit', 'Other'];
 // Suggested sources for Tom's interests. Added with one click, and the Pi fetches them.
 const SUGGESTED_SOURCES = [
   { name: 'Hacker News', topic: 'Tech', url: 'https://news.ycombinator.com/rss' },
@@ -435,6 +435,15 @@ const SUGGESTED_SOURCES = [
   { name: 'Nielsen Norman Group', topic: 'Design', url: 'https://www.nngroup.com/feed/rss/' },
   { name: 'MIT Technology Review', topic: 'AI', url: 'https://www.technologyreview.com/feed/' },
   { name: 'Import AI', topic: 'AI', url: 'https://importai.substack.com/feed' },
+  { name: 'PC Gamer', topic: 'Gaming', url: 'https://www.pcgamer.com/rss/' },
+  { name: 'Eurogamer', topic: 'Gaming', url: 'https://www.eurogamer.net/feed' },
+  { name: 'BBC News', topic: 'News', url: 'https://feeds.bbci.co.uk/news/rss.xml' },
+  { name: 'The Guardian (UK)', topic: 'News', url: 'https://www.theguardian.com/uk/rss' },
+  { name: 'r/gaming', topic: 'Reddit', url: 'https://www.reddit.com/r/gaming/.rss' },
+  { name: 'r/selfhosted', topic: 'Reddit', url: 'https://www.reddit.com/r/selfhosted/.rss' },
+  { name: 'r/ObsidianMD', topic: 'Reddit', url: 'https://www.reddit.com/r/ObsidianMD/.rss' },
+  { name: 'r/UI_Design', topic: 'Reddit', url: 'https://www.reddit.com/r/UI_Design/.rss' },
+  { name: 'r/SEO', topic: 'Reddit', url: 'https://www.reddit.com/r/SEO/.rss' },
 ];
 
 
