@@ -5,7 +5,8 @@ const { parseFeed, isPrivateAddress, redditSubreddit, parseRedditListing } = req
 
 test('parses RSS items with CDATA, entities and dates', () => {
   const xml = '<rss><channel><item><title><![CDATA[Hello &amp; welcome]]></title><link>https://a.example/1</link><pubDate>Thu, 25 Dec 2026 08:00:00 GMT</pubDate></item></channel></rss>';
-  assert.deepStrictEqual(parseFeed(xml), [{ title: 'Hello & welcome', link: 'https://a.example/1', date: '2026-12-25T08:00:00.000Z' }]);
+  const [it] = parseFeed(xml);
+  assert.deepStrictEqual([it.title, it.link, it.date], ['Hello & welcome', 'https://a.example/1', '2026-12-25T08:00:00.000Z']);
 });
 
 test('parses Atom entries and drops non-web links', () => {
@@ -44,4 +45,20 @@ test('Reddit: drops adult posts from a listing', () => {
   assert.deepStrictEqual(items.map((i) => i.title), ['Safe post', 'Bad permalink']);
   assert.strictEqual(items[0].link, 'https://www.reddit.com/r/selfhosted/comments/abc/safe/');
   assert.strictEqual(items[1].link, '');
+});
+
+test('finds a summary and a safe image in an item', () => {
+  const xml = '<rss><item><title>Pic</title><link>https://a.example/1</link><description><![CDATA[<p>Hello <b>there</b></p><img src="https://img.example/x.jpg"/>]]></description></item>'
+    + '<item><title>Bad</title><link>https://a.example/2</link><enclosure url="javascript:x" type="image/png"/></item></rss>';
+  const [a, b] = parseFeed(xml);
+  assert.strictEqual(a.summary, 'Hello there');
+  assert.strictEqual(a.image, 'https://img.example/x.jpg');
+  assert.strictEqual(b.image, '');
+});
+
+test('Reddit: takes the post text and a preview image', () => {
+  const json = { data: { children: [{ data: { title: 'T', permalink: '/r/x/comments/a/', selftext: 'Body text', thumbnail: 'self', preview: { images: [{ source: { url: 'https://i.example/p.jpg' } }] } } }] } };
+  const [it] = parseRedditListing(json);
+  assert.strictEqual(it.summary, 'Body text');
+  assert.strictEqual(it.image, 'https://i.example/p.jpg');
 });

@@ -261,3 +261,19 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
   .feed-form .btn { grid-column: 1 / -1; }
   .tl { margin-left: 50px; }
 }
+
+/* Newsfeed: muted topic colours, summaries, photos and unread dots */
+:root { --t-tech: #5B7BB0; --t-seo: #6E9A7C; --t-mkt: #C08A63; --t-design: #8E7BAE; --t-ai: #5F9C98; --t-gaming: #B57A7A; --t-news: #6B7480; --t-reddit: #B9735A; --t-other: #8A8A85; }
+.news-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px; }
+.news-chip { flex: 0 0 auto; border: 1.5px solid var(--c); color: var(--c); background: transparent; border-radius: 999px; padding: 6px 12px; font-weight: 600; font-size: 13px; }
+.news-chip.on { background: var(--c); color: #fff; }
+.news-day { margin-top: 14px; }
+.news-card { position: relative; display: flex; gap: 12px; align-items: flex-start; padding: 10px; margin-bottom: 10px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow); color: inherit; text-decoration: none; overflow: hidden; }
+.news-stripe { position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--c); }
+.news-photo { width: 84px; height: 84px; flex-shrink: 0; object-fit: cover; border-radius: 10px; background: var(--col); margin-left: 4px; }
+.news-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; padding-left: 4px; }
+.news-tag { align-self: flex-start; font-size: 11px; font-weight: 700; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); border-radius: 6px; padding: 2px 7px; }
+.news-title { font-weight: 600; line-height: 1.3; }
+.news-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 6px; vertical-align: middle; }
+.news-summary { font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.news-card .meta { font-size: 12px; }
