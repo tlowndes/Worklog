@@ -464,6 +464,11 @@ const SUGGESTED_SOURCES = [
   { name: 'r/ObsidianMD', topic: 'Reddit', url: 'https://www.reddit.com/r/ObsidianMD/.rss' },
   { name: 'r/UI_Design', topic: 'Reddit', url: 'https://www.reddit.com/r/UI_Design/.rss' },
   { name: 'r/SEO', topic: 'Reddit', url: 'https://www.reddit.com/r/SEO/.rss' },
+  { name: 'r/homelab', topic: 'Reddit', url: 'https://www.reddit.com/r/homelab/.rss' },
+  { name: 'r/technology', topic: 'Reddit', url: 'https://www.reddit.com/r/technology/.rss' },
+  { name: 'r/EDC', topic: 'Reddit', url: 'https://www.reddit.com/r/EDC/.rss' },
+  { name: 'r/Backpacks', topic: 'Reddit', url: 'https://www.reddit.com/r/Backpacks/.rss' },
+  { name: 'r/SEO_Discussion', topic: 'Reddit', url: 'https://www.reddit.com/r/SEO_Discussion/.rss' },
 ];
 
 
