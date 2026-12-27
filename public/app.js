@@ -13,6 +13,9 @@ const S = {
   tokens: null,          // API token metadata; never holds a raw token
   tokensError: null,
   newToken: null,        // { id, label, token } shown once after create; memory only
+  menu: false,           // phone menu open
+  homeDay: null,         // day picked in the Home 14-day strip (ISO), null = today
+  feeds: [], news: null, newsLoading: false, newsTopic: 'All', feedFormOpen: false,
 };
 const root = document.getElementById('root');
 const isPhone = () => matchMedia('(max-width: 900px)').matches;
@@ -39,6 +42,7 @@ const entryEnd = (e) => e.end_ts ?? nowTs();
 function overlap(e, from, to) { return Math.max(0, Math.min(entryEnd(e), to) - Math.max(e.start_ts, from)) / 1000; }
 
 const ICON = {
+  menu: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   play: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>',
   stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
   plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
@@ -144,10 +148,11 @@ function toggleTheme() {
 const themeBtn = () => { const dark = document.documentElement.dataset.theme === 'dark'; return `<button class="icon-btn" data-act="theme" aria-label="Switch to ${dark ? 'light' : 'dark'} mode" title="Switch to ${dark ? 'light' : 'dark'} mode">${dark ? ICON.sun : ICON.moon}</button>`; };
 
 // ---------- Routing ----------
-const VIEWS = ['today', 'board', 'timesheet', 'reports', 'wins', 'reminders', 'clients', 'account'];
-function currentView() { const h = location.hash.replace(/^#\/?/, ''); const v = h === 'stats' ? 'reports' : h; return VIEWS.includes(v) ? v : isPhone() ? 'today' : 'board'; }
+const VIEWS = ['home', 'newsfeed', 'today', 'board', 'timesheet', 'reports', 'wins', 'reminders', 'clients', 'account'];
+function currentView() { const h = location.hash.replace(/^#\/?/, ''); const v = h === 'stats' ? 'reports' : h; return VIEWS.includes(v) ? v : 'home'; }
 window.addEventListener('hashchange', () => {
   if (currentView() !== 'account') S.newToken = null;
+  S.menu = false;
   render();
 });
 
@@ -156,12 +161,14 @@ function render() {
   if (!S.authed) { root.innerHTML = loginView(); root.querySelector('input')?.focus(); return; }
   const view = currentView();
   const weekFrom = startOfWeek().getTime();
-  const content = { today: todayView, board: boardView, timesheet: timesheetView, reports: statsView, wins: winsView, reminders: remindersView, clients: clientsView, account: accountView }[view]();
+  const content = { home: homeView, newsfeed: newsView, today: todayView, board: boardView, timesheet: timesheetView, reports: statsView, wins: winsView, reminders: remindersView, clients: clientsView, account: accountView }[view]();
   const active = document.activeElement?.dataset?.focusKey;
   root.innerHTML = `
   <div class="app">
     ${sidebar(view, weekFrom)}
+    <div class="scrim${S.menu ? ' open' : ''}" data-act="close-menu"></div>
     <main class="main" id="main">
+      <header class="m-top"><button class="icon-btn" data-act="menu" aria-label="Open menu" aria-expanded="${S.menu ? 'true' : 'false'}">${ICON.menu}</button><span class="brand">Worklog</span></header>
       ${S.running && view !== 'today' ? timerBar() : ''}
       ${winNudge()}
       ${content}
@@ -189,10 +196,10 @@ function sidebar(view, weekFrom) {
   }).join('');
   const n = overdueCount();
   const link = (v, label, extra = '') => `<a href="#/${v}" class="${view === v ? 'on' : ''}"${view === v ? ' aria-current="page"' : ''}>${label}${extra}</a>`;
-  return `<aside class="sidebar">
+  return `<aside class="sidebar${S.menu ? ' open' : ''}">
     <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
     <nav class="nav" aria-label="Main">
-      ${link('board', 'Board')}${link('today', 'Today')}${link('timesheet', 'Timesheet')}${link('reports', 'Reports')}${link('wins', 'Wins')}
+      ${link('home', 'Home')}${link('newsfeed', 'Newsfeed')}${link('board', 'Board')}${link('today', 'Today')}${link('timesheet', 'Timesheet')}${link('reports', 'Reports')}${link('wins', 'Wins')}
       ${link('reminders', '<span>Reminders</span>', n ? `<span class="badge">${n}</span>` : '')}${link('clients', 'Clients')}${link('account', 'Account')}
     </nav>
     <div>
@@ -204,7 +211,7 @@ function sidebar(view, weekFrom) {
 }
 function tabs(view) {
   const t = (v, label, icon) => `<a href="#/${v}" class="${view === v ? 'on' : ''}"${view === v ? ' aria-current="page"' : ''}>${icon}${label}</a>`;
-  return `<nav class="tabs" aria-label="Main">${t('today', 'Today', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('reports', 'Reports', ICON.tabStats)}${t('wins', 'Wins', ICON.tabWins)}${t('clients', 'Clients', ICON.tabClients)}${t('account', 'Account', ICON.tabClients)}</nav>`;
+  return `<nav class="tabs" aria-label="Main">${t('home', 'Home', ICON.tabToday)}${t('board', 'Board', ICON.tabBoard)}${t('reports', 'Reports', ICON.tabStats)}${t('wins', 'Wins', ICON.tabWins)}${t('clients', 'Clients', ICON.tabClients)}${t('account', 'Account', ICON.tabClients)}</nav>`;
 }
 function timerBar() {
   const t = taskById(S.running.task_id);
@@ -283,6 +290,162 @@ function rowItem(t) {
     <button class="icon-btn" data-act="start" data-id="${t.id}" aria-label="Start timer for ${esc(t.title)}">${ICON.play}</button>
   </div>`;
 }
+
+// --- Home (command centre) ---
+const H_START = 9, H_END = 18, H_PX = 34;   // the timeline runs 09:00 to 18:00
+const GROUP_NAMES = { active: 'Active', paused: 'Paused', idea: 'Ideas', done: 'Done' };
+function timeAgo(iso) {
+  const mins = Math.max(0, Math.round((nowTs() - new Date(iso)) / 6e4));
+  if (mins < 60) return `${mins} min ago`;
+  const h = Math.round(mins / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+function newsItemHtml(i) {
+  const link = i.link ? ` href="${esc(i.link)}" target="_blank" rel="noopener noreferrer"` : '';
+  return `<a class="news-item"${link}><strong>${esc(i.title)}</strong><span class="meta">${esc(i.source)} · ${esc(i.topic)}${i.date ? ' · ' + esc(timeAgo(i.date)) : ''}</span></a>`;
+}
+function ensureNews() { if (S.authed && S.news === null && !S.newsLoading) loadNews(); }
+async function loadNews() {
+  S.newsLoading = true;
+  try {
+    const [feeds, news] = await Promise.all([call('GET', '/api/feeds'), call('GET', '/api/news')]);
+    S.feeds = feeds; S.news = news;
+  } catch (e) { S.news = S.news || { sources: [], items: [] }; toastErr(e); }
+  finally { S.newsLoading = false; render(); }
+}
+async function feedChange(promise) {
+  try { await promise; S.news = null; await loadNews(); } catch (e) { toastErr(e); }
+}
+
+function homeView() {
+  const now = nowTs();
+  const today = isoDate(new Date());
+  const day = S.homeDay || today;
+  const d0 = startOfDay();
+  const t0 = new Date(d0).setHours(H_START, 0, 0, 0), t1 = new Date(d0).setHours(H_END, 0, 0, 0);
+  const r = S.running, rt = r && taskById(r.task_id);
+  const open = S.tasks.filter((t) => t.status !== 'done');
+  const dueNow = open.filter((t) => t.due_date && t.due_date <= today).sort((a, b) => a.due_date.localeCompare(b.due_date));
+  const overdue = dueNow.filter((t) => t.due_date < today).length;
+  const timeLeft = Math.max(0, t1 - Math.max(now, t0)) / 1000;
+  ensureNews();
+
+  const tldr = `${rt ? esc(rt.title) + ' running' : 'Nothing running'}, ${dueNow.length} task${dueNow.length === 1 ? '' : 's'} due, ${fmtDur(timeLeft)} left before ${pad(H_END)}:00.`;
+  const live = r
+    ? `<div class="meta"><span class="live-dot" aria-hidden="true" style="width:8px;height:8px"></span> Running · ${esc(clientPath(rt?.client_id))}</div>
+       <div class="home-clock" data-clock="running">${fmtClock(runningSeconds())}</div>
+       <strong>${esc(rt?.title || 'Task')}</strong>
+       <div class="row"><button class="btn stop" data-act="stop">${ICON.stop}Stop</button></div>`
+    : '<div class="idle">No timer running. Press play on a task below.</div>';
+  const dueList = dueNow.slice(0, 5).map(rowItem).join('') || '<div class="empty">Nothing due. Nice.</div>';
+
+  const hours = Array.from({ length: H_END - H_START }, (_, i) => `<div class="tl-hour" style="top:${i * H_PX}px"><span>${pad(H_START + i)}:00</span></div>`).join('');
+  const blocks = S.entries.filter((e) => overlap(e, t0, t1) > 0).map((e) => {
+    const s = Math.max(e.start_ts, t0), en = Math.min(entryEnd(e), t1);
+    const name = esc(taskById(e.task_id)?.title || 'Task');
+    return `<div class="tl-block${e.end_ts == null ? ' live' : ''}" style="top:${((s - t0) / 36e5) * H_PX}px;height:${Math.max(18, ((en - s) / 36e5) * H_PX)}px">${name}</div>`;
+  }).join('');
+
+  const weekFrom = startOfWeek().getTime();
+  const projects = S.clients.filter((c) => c.parent_id && !c.archived).map((c) => {
+    const ids = descendantIds(c.id);
+    return { c, status: c.status || 'active', sec: secondsIn(weekFrom, now, (e, t) => t && ids.includes(t.client_id)) };
+  });
+  const maxSec = Math.max(1, ...projects.map((p) => p.sec));
+  const projectHtml = Object.keys(GROUP_NAMES).map((k) => {
+    const list = projects.filter((p) => p.status === k);
+    if (!list.length) return '';
+    return `<div class="group-label">${GROUP_NAMES[k]}</div>` + list.map((p) => `<button class="proj-row" data-act="edit-client" data-id="${p.c.id}">
+        <span class="swatch" style="background:${esc(colorOf(p.c.id))}"></span>
+        <span class="grow"><strong>${esc(p.c.name)}</strong><span class="proj-bar"><i style="width:${Math.round((p.sec / maxSec) * 100)}%"></i></span></span>
+        <span class="num muted" style="font-size:13px">${fmtDur(p.sec)}</span></button>`).join('');
+  }).join('') || '<div class="empty">No projects yet. Add a sub-client under a group in Clients.</div>';
+
+  const strip = Array.from({ length: 14 }, (_, i) => {
+    const d = addDays(d0, i), iso = isoDate(d);
+    const n = open.filter((t) => t.due_date === iso).length;
+    return `<button class="hday${iso === day ? ' on' : ''}" data-act="home-day" data-day="${iso}" aria-label="${fmtDay(iso)}, ${n} due"><span>${DAYS[d.getDay()]}</span><b>${d.getDate()}</b>${n ? '<i></i>' : ''}</button>`;
+  }).join('');
+  const dayList = open.filter((t) => t.due_date === day).map(rowItem).join('') || '<div class="empty">Nothing due on this day.</div>';
+
+  const headlines = S.news ? S.news.items.slice(0, 3).map(newsItemHtml).join('') || '<div class="empty">No headlines yet. Add a source in Newsfeed.</div>' : '<div class="empty">Loading headlines…</div>';
+
+  return `<div class="page-head"><div><h1>Home</h1><div class="sub">${headTotals()}</div></div><div class="actions">${themeBtn()}<button class="btn primary" data-act="new-task">${ICON.plus}New task</button></div></div>
+    <div class="tldr-bar">${tldr}</div>
+    <div class="home-grid">
+      <div class="stack">
+        <section class="card-pane"><div class="section-head"><span>Today</span><span class="muted">${fmtDay(today)}</span></div>${live}</section>
+        <section class="card-pane"><div class="section-head"><span>Due and overdue</span>${overdue ? `<span class="late" style="letter-spacing:0;text-transform:none">${overdue} overdue</span>` : ''}</div><div class="list">${dueList}</div></section>
+        <section class="card-pane"><div class="section-head"><span>Day timeline</span><span class="muted">09:00 to 18:00</span></div>
+          <div class="tl" style="height:${(H_END - H_START) * H_PX}px">${hours}${blocks}</div>
+          <div class="muted" style="font-size:12px;margin-top:8px">Time left before 18:00: ${fmtDur(timeLeft)}</div></section>
+      </div>
+      <div class="stack">
+        <section class="card-pane"><div class="section-head"><span>Projects</span><span class="muted">Hours this week</span></div>${projectHtml}</section>
+        <section class="card-pane"><div class="section-head"><span>Next 14 days</span><span class="muted">${fmtDay(day)}</span></div>
+          <div class="week-strip">${strip}</div><div class="list">${dayList}</div></section>
+        <section class="card-pane"><div class="section-head"><span>Newsfeed</span><a href="#newsfeed" class="muted">Open</a></div>${headlines}</section>
+      </div>
+    </div>`;
+}
+
+function newsView() {
+  ensureNews();
+  const news = S.news;
+  const topics = ['All', 'Tech', 'SEO', 'Marketing', 'Design', 'AI', 'Gaming', 'News', 'Reddit'];
+  const items = news ? news.items.filter((i) => S.newsTopic === 'All' || i.topic === S.newsTopic) : [];
+  const errs = new Map(((news && news.sources) || []).map((s) => [s.id, s]));
+  const list = !news ? '<div class="empty">Loading headlines…</div>' : items.map(newsItemHtml).join('') || '<div class="empty">No headlines yet. Add a source below, or switch one on.</div>';
+  const sourceRows = S.feeds.map((f) => {
+    const st = errs.get(f.id);
+    return `<div class="feed-row"><div class="grow"><strong>${esc(f.name)}</strong><div class="meta">${esc(f.topic)} · ${esc(f.url)}</div>${st?.error ? `<div class="late" style="font-size:12px">${esc(st.error)}</div>` : ''}</div>
+      <label class="inline"><input type="checkbox" data-act="toggle-feed" data-id="${f.id}"${f.enabled ? ' checked' : ''}> On</label>
+      <button class="icon-btn sm" data-act="delete-feed" data-id="${f.id}" aria-label="Remove ${esc(f.name)}">×</button></div>`;
+  }).join('') || '<div class="empty">No sources yet. Add one below.</div>';
+  const have = new Set(S.feeds.map((f) => f.url));
+  const suggestHtml = SUGGESTED_SOURCES.map((s, i) => ({ s, i })).filter(({ s }) => !have.has(s.url))
+    .map(({ s, i }) => `<div class="feed-row"><div class="grow"><strong>${esc(s.name)}</strong><div class="meta">${esc(s.topic)}</div></div><button class="btn sm" data-act="add-suggested" data-index="${i}">Add</button></div>`).join('')
+    || '<div class="empty">You have added all the suggested sources.</div>';
+  return `<div class="page-head"><div><h1>Newsfeed</h1><div class="sub">Tech, SEO and marketing headlines from the sources you add</div></div><div class="actions">${themeBtn()}</div></div>
+    <div class="seg" style="margin-bottom:12px">${topics.map((t) => `<button class="${S.newsTopic === t ? 'on' : ''}" data-act="news-topic" data-topic="${t}">${t}</button>`).join('')}</div>
+    <section class="card-pane"><div class="section-head"><span>Latest</span><span class="muted">${news ? items.length + ' items' : ''}</span></div>${list}</section>
+    <section class="card-pane"><div class="section-head"><span>Sources</span><span class="muted">Turn off to hide</span></div>${sourceRows}
+      <div class="section-head" style="margin-top:14px"><span>Suggested</span><span class="muted">One tap to add</span></div>
+      <div>${suggestHtml}</div>
+      <div class="section-head" style="margin-top:14px"><span>Your own source</span><button class="btn sm" data-act="toggle-feed-form">${S.feedFormOpen ? 'Hide' : 'Add a source'}</button></div>
+      <div class="${S.feedFormOpen ? '' : 'hidden'}"><form class="feed-form" data-form="feed">
+        <label>Name<input class="input" name="name" required maxlength="60" placeholder="e.g. Search Engine Land"></label>
+        <label>Feed or site address<input class="input" name="url" required maxlength="500" placeholder="https://…"></label>
+        <label>Topic<select class="input" name="topic">${FEED_TOPICS_UI.map((t) => `<option>${t}</option>`).join('')}</select></label>
+        <button class="btn primary">Add source</button>
+      </form></div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Worklog checks each source every three hours. A site's RSS or Atom feed address works best.</div></section>`;
+}
+const FEED_TOPICS_UI = ['Tech', 'SEO', 'Marketing', 'Design', 'AI', 'Gaming', 'News', 'Reddit', 'Other'];
+// Suggested sources for Tom's interests. Added with one click, and the Pi fetches them.
+const SUGGESTED_SOURCES = [
+  { name: 'Hacker News', topic: 'Tech', url: 'https://news.ycombinator.com/rss' },
+  { name: 'The Verge', topic: 'Tech', url: 'https://www.theverge.com/rss/index.xml' },
+  { name: 'Ars Technica', topic: 'Tech', url: 'https://feeds.arstechnica.com/arstechnica/index' },
+  { name: 'Search Engine Land', topic: 'SEO', url: 'https://searchengineland.com/feed' },
+  { name: 'Search Engine Journal', topic: 'SEO', url: 'https://www.searchenginejournal.com/feed/' },
+  { name: 'Moz Blog', topic: 'SEO', url: 'https://moz.com/feed' },
+  { name: 'HubSpot Marketing Blog', topic: 'Marketing', url: 'https://blog.hubspot.com/marketing/rss.xml' },
+  { name: 'Smashing Magazine', topic: 'Design', url: 'https://www.smashingmagazine.com/feed/' },
+  { name: 'Nielsen Norman Group', topic: 'Design', url: 'https://www.nngroup.com/feed/rss/' },
+  { name: 'MIT Technology Review', topic: 'AI', url: 'https://www.technologyreview.com/feed/' },
+  { name: 'Import AI', topic: 'AI', url: 'https://importai.substack.com/feed' },
+  { name: 'PC Gamer', topic: 'Gaming', url: 'https://www.pcgamer.com/rss/' },
+  { name: 'Eurogamer', topic: 'Gaming', url: 'https://www.eurogamer.net/feed' },
+  { name: 'BBC News', topic: 'News', url: 'https://feeds.bbci.co.uk/news/rss.xml' },
+  { name: 'The Guardian (UK)', topic: 'News', url: 'https://www.theguardian.com/uk/rss' },
+  { name: 'r/gaming', topic: 'Reddit', url: 'https://www.reddit.com/r/gaming/.rss' },
+  { name: 'r/selfhosted', topic: 'Reddit', url: 'https://www.reddit.com/r/selfhosted/.rss' },
+  { name: 'r/ObsidianMD', topic: 'Reddit', url: 'https://www.reddit.com/r/ObsidianMD/.rss' },
+  { name: 'r/UI_Design', topic: 'Reddit', url: 'https://www.reddit.com/r/UI_Design/.rss' },
+  { name: 'r/SEO', topic: 'Reddit', url: 'https://www.reddit.com/r/SEO/.rss' },
+];
+
 
 // --- Wins (career log) ---
 // Friday nudge: shows on every page on Fridays until a win is logged for this week (Mon to Fri).
@@ -498,6 +661,7 @@ function modalView() {
         <label class="field"><span>Colour</span><input class="input" type="color" name="color" value="${esc(c.color || colorOf(c.parent_id) || '#0F766E')}" style="padding:4px"></label>
         <label class="field"><span>Hourly rate (£)</span><input class="input" type="number" name="rate" min="0" step="0.01" inputmode="decimal" placeholder="Inherit" value="${c.rate ?? ''}"></label>
       </div>
+      ${c.parent_id || m.preset?.parent_id ? `<label class="field"><span>Status (shows on Home)</span><select class="input" name="status">${[['active', 'Active'], ['paused', 'Paused'], ['idea', 'Ideas'], ['done', 'Done']].map(([v, l]) => `<option value="${v}"${(c.status || 'active') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       <label style="display:flex;align-items:center;gap:10px"><input type="checkbox" name="inherit_color"${m.id && !c.color ? ' checked' : !m.id && c.parent_id ? ' checked' : ''}> Use parent's colour</label>
       ${m.id ? `<label style="display:flex;align-items:center;gap:10px"><input type="checkbox" name="archived"${c.archived ? ' checked' : ''}> Archived (hidden from lists)</label>` : ''}`;
     foot = `${m.id ? '<button type="button" class="btn danger" data-act="delete-client">Delete</button>' : '<span></span>'}<div class="actions"><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>`;
@@ -676,6 +840,13 @@ root.addEventListener('click', async (ev) => {
   if (['start', 'stop'].includes(a) || el.tagName === 'BUTTON' || el.tagName === 'A') ev.stopPropagation();
   switch (a) {
     case 'theme': return toggleTheme();
+    case 'menu': S.menu = !S.menu; return render();
+    case 'close-menu': S.menu = false; return render();
+    case 'home-day': S.homeDay = el.dataset.day; return render();
+    case 'news-topic': S.newsTopic = el.dataset.topic; return render();
+    case 'toggle-feed-form': S.feedFormOpen = !S.feedFormOpen; return render();
+    case 'add-suggested': { const s = SUGGESTED_SOURCES[Number(el.dataset.index)]; return feedChange(call('POST', '/api/feeds', { name: s.name, url: s.url, topic: s.topic })).then(() => toast(s.name + ' added')); }
+    case 'delete-feed': if (confirm('Remove this source?')) return feedChange(call('DELETE', `/api/feeds/${el.dataset.id}`)); return;
     case 'start': ev.preventDefault(); return act(call('POST', `/api/tasks/${el.dataset.id}/start`), 'Timer started');
     case 'stop': ev.preventDefault(); return act(call('POST', '/api/timer/stop'), 'Timer stopped');
     case 'new-task': return openModal('task');
@@ -724,11 +895,13 @@ root.addEventListener('keydown', (ev) => {
 });
 root.addEventListener('change', (ev) => {
   if (ev.target.dataset.act === 'filter-select') { S.filter = ev.target.value; render(); }
+  if (ev.target.dataset.act === 'toggle-feed') feedChange(call('PATCH', `/api/feeds/${ev.target.dataset.id}`, { enabled: ev.target.checked }));
 });
 root.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const form = ev.target, kind = form.dataset.form, f = Object.fromEntries(new FormData(form));
   try {
+    if (kind === 'feed') return feedChange(call('POST', '/api/feeds', { name: f.name, url: f.url, topic: f.topic }).then(() => { form.reset(); toast('Source added'); }));
     if (kind === 'login') {
       let r;
       try { r = await call('POST', '/api/login', { username: f.username, password: f.password }); } catch (e) { form.querySelector('.error').textContent = e.message; return; }
@@ -787,7 +960,7 @@ root.addEventListener('submit', async (ev) => {
       return act(id ? call('PATCH', `/api/tasks/${id}`, body) : call('POST', '/api/tasks', body), id ? 'Task saved' : 'Task added');
     }
     if (kind === 'client') {
-      const body = { name: f.name, parent_id: f.parent_id || null, color: f.inherit_color ? null : f.color, rate: f.rate, archived: !!f.archived };
+      const body = { name: f.name, parent_id: f.parent_id || null, color: f.inherit_color ? null : f.color, rate: f.rate, archived: !!f.archived, ...(f.status ? { status: f.status } : {}) };
       const id = S.modal.id; S.modal = null;
       return act(id ? call('PATCH', `/api/clients/${id}`, body) : call('POST', '/api/clients', body), 'Client saved');
     }
