@@ -15,7 +15,7 @@ const S = {
   newToken: null,        // { id, label, token } shown once after create; memory only
   menu: false,           // phone menu open
   homeDay: null,         // day picked in the Home 14-day strip (ISO), null = today
-  feeds: [], news: null, newsLoading: false, newsTopic: 'All',
+  feeds: [], news: null, newsLoading: false, newsTopic: 'All', feedFormOpen: false,
 };
 const root = document.getElementById('root');
 const isPhone = () => matchMedia('(max-width: 900px)').matches;
@@ -392,7 +392,7 @@ function homeView() {
 function newsView() {
   ensureNews();
   const news = S.news;
-  const topics = ['All', 'Tech', 'SEO', 'Marketing'];
+  const topics = ['All', 'Tech', 'SEO', 'Marketing', 'Design', 'AI'];
   const items = news ? news.items.filter((i) => S.newsTopic === 'All' || i.topic === S.newsTopic) : [];
   const errs = new Map(((news && news.sources) || []).map((s) => [s.id, s]));
   const list = !news ? '<div class="empty">Loading headlines…</div>' : items.map(newsItemHtml).join('') || '<div class="empty">No headlines yet. Add a source below, or switch one on.</div>';
@@ -402,20 +402,41 @@ function newsView() {
       <label class="inline"><input type="checkbox" data-act="toggle-feed" data-id="${f.id}"${f.enabled ? ' checked' : ''}> On</label>
       <button class="icon-btn sm" data-act="delete-feed" data-id="${f.id}" aria-label="Remove ${esc(f.name)}">×</button></div>`;
   }).join('') || '<div class="empty">No sources yet. Add one below.</div>';
+  const have = new Set(S.feeds.map((f) => f.url));
+  const suggestHtml = SUGGESTED_SOURCES.map((s, i) => ({ s, i })).filter(({ s }) => !have.has(s.url))
+    .map(({ s, i }) => `<div class="feed-row"><div class="grow"><strong>${esc(s.name)}</strong><div class="meta">${esc(s.topic)}</div></div><button class="btn sm" data-act="add-suggested" data-index="${i}">Add</button></div>`).join('')
+    || '<div class="empty">You have added all the suggested sources.</div>';
   return `<div class="page-head"><div><h1>Newsfeed</h1><div class="sub">Tech, SEO and marketing headlines from the sources you add</div></div><div class="actions">${themeBtn()}</div></div>
     <div class="seg" style="margin-bottom:12px">${topics.map((t) => `<button class="${S.newsTopic === t ? 'on' : ''}" data-act="news-topic" data-topic="${t}">${t}</button>`).join('')}</div>
     <section class="card-pane"><div class="section-head"><span>Latest</span><span class="muted">${news ? items.length + ' items' : ''}</span></div>${list}</section>
     <section class="card-pane"><div class="section-head"><span>Sources</span><span class="muted">Turn off to hide</span></div>${sourceRows}
-      <div class="section-head" style="margin-top:14px"><span>Add a source</span></div>
-      <form class="feed-form" data-form="feed">
+      <div class="section-head" style="margin-top:14px"><span>Suggested</span><span class="muted">One tap to add</span></div>
+      <div>${suggestHtml}</div>
+      <div class="section-head" style="margin-top:14px"><span>Your own source</span><button class="btn sm" data-act="toggle-feed-form">${S.feedFormOpen ? 'Hide' : 'Add a source'}</button></div>
+      <div class="${S.feedFormOpen ? '' : 'hidden'}"><form class="feed-form" data-form="feed">
         <label>Name<input class="input" name="name" required maxlength="60" placeholder="e.g. Search Engine Land"></label>
         <label>Feed or site address<input class="input" name="url" required maxlength="500" placeholder="https://…"></label>
         <label>Topic<select class="input" name="topic">${FEED_TOPICS_UI.map((t) => `<option>${t}</option>`).join('')}</select></label>
         <button class="btn primary">Add source</button>
-      </form>
+      </form></div>
       <div class="muted" style="font-size:12px;margin-top:8px">Worklog checks each source every three hours. A site's RSS or Atom feed address works best.</div></section>`;
 }
 const FEED_TOPICS_UI = ['Tech', 'SEO', 'Marketing', 'Other'];
+// Suggested sources for Tom's interests. Added with one click, and the Pi fetches them.
+const SUGGESTED_SOURCES = [
+  { name: 'Hacker News', topic: 'Tech', url: 'https://news.ycombinator.com/rss' },
+  { name: 'The Verge', topic: 'Tech', url: 'https://www.theverge.com/rss/index.xml' },
+  { name: 'Ars Technica', topic: 'Tech', url: 'https://feeds.arstechnica.com/arstechnica/index' },
+  { name: 'Search Engine Land', topic: 'SEO', url: 'https://searchengineland.com/feed' },
+  { name: 'Search Engine Journal', topic: 'SEO', url: 'https://www.searchenginejournal.com/feed/' },
+  { name: 'Moz Blog', topic: 'SEO', url: 'https://moz.com/feed' },
+  { name: 'HubSpot Marketing Blog', topic: 'Marketing', url: 'https://blog.hubspot.com/marketing/rss.xml' },
+  { name: 'Smashing Magazine', topic: 'Design', url: 'https://www.smashingmagazine.com/feed/' },
+  { name: 'Nielsen Norman Group', topic: 'Design', url: 'https://www.nngroup.com/feed/rss/' },
+  { name: 'MIT Technology Review', topic: 'AI', url: 'https://www.technologyreview.com/feed/' },
+  { name: 'Import AI', topic: 'AI', url: 'https://importai.substack.com/feed' },
+];
+
 
 // --- Wins (career log) ---
 // Friday nudge: shows on every page on Fridays until a win is logged for this week (Mon to Fri).
@@ -814,6 +835,8 @@ root.addEventListener('click', async (ev) => {
     case 'close-menu': S.menu = false; return render();
     case 'home-day': S.homeDay = el.dataset.day; return render();
     case 'news-topic': S.newsTopic = el.dataset.topic; return render();
+    case 'toggle-feed-form': S.feedFormOpen = !S.feedFormOpen; return render();
+    case 'add-suggested': { const s = SUGGESTED_SOURCES[Number(el.dataset.index)]; return feedChange(call('POST', '/api/feeds', { name: s.name, url: s.url, topic: s.topic })).then(() => toast(s.name + ' added')); }
     case 'delete-feed': if (confirm('Remove this source?')) return feedChange(call('DELETE', `/api/feeds/${el.dataset.id}`)); return;
     case 'start': ev.preventDefault(); return act(call('POST', `/api/tasks/${el.dataset.id}/start`), 'Timer started');
     case 'stop': ev.preventDefault(); return act(call('POST', '/api/timer/stop'), 'Timer stopped');
