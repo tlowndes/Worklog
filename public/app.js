@@ -300,9 +300,26 @@ function timeAgo(iso) {
   const h = Math.round(mins / 60);
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
 }
-function newsItemHtml(i) {
+const TOPIC_COLOR = { Tech: 'var(--t-tech)', SEO: 'var(--t-seo)', Marketing: 'var(--t-mkt)', Design: 'var(--t-design)', AI: 'var(--t-ai)', Gaming: 'var(--t-gaming)', News: 'var(--t-news)', Reddit: 'var(--t-reddit)' };
+const topicColor = (t) => TOPIC_COLOR[t] || 'var(--t-other)';
+// Headlines the reader has opened, kept in this browser only.
+function seenNews() { try { return new Set(JSON.parse(localStorage.getItem('wl-news-seen') || '[]')); } catch { return new Set(); } }
+function markNewsSeen(key) { try { const s = [...seenNews()]; if (!s.includes(key)) s.push(key); localStorage.setItem('wl-news-seen', JSON.stringify(s.slice(-500))); } catch {} }
+root.addEventListener('click', (ev) => { const a = ev.target.closest?.('[data-news]'); if (a) markNewsSeen(a.dataset.news); });
+function newsItemHtml(i, opts = {}) {
+  const key = i.link || i.title;
   const link = i.link ? ` href="${esc(i.link)}" target="_blank" rel="noopener noreferrer"` : '';
-  return `<a class="news-item"${link}><strong>${esc(i.title)}</strong><span class="meta">${esc(i.source)} · ${esc(i.topic)}${i.date ? ' · ' + esc(timeAgo(i.date)) : ''}</span></a>`;
+  const photo = opts.photo !== false && i.image ? `<img class="news-photo" src="${esc(i.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
+  const dot = seenNews().has(key) ? '' : '<span class="news-dot" aria-label="Unread"></span>';
+  const when = i.date ? timeAgo(i.date) : '';
+  return `<a class="news-card" style="--c:${topicColor(i.topic)}" data-news="${esc(key)}"${link}><span class="news-stripe"></span>${photo}<span class="news-body"><span class="news-tag">${esc(i.topic)}</span><span class="news-title">${dot}${esc(i.title)}</span>${i.summary ? `<span class="news-summary">${esc(i.summary)}</span>` : ''}<span class="meta">${esc(i.source)}${when ? ' · ' + esc(when) : ''}</span></span></a>`;
+}
+function dayLabel(iso) {
+  if (!iso) return 'Earlier';
+  const s = startOfDay(new Date(iso)).getTime();
+  if (s === startOfDay().getTime()) return 'Today';
+  if (s === addDays(startOfDay(), -1).getTime()) return 'Yesterday';
+  return fmtDay(isoDate(new Date(iso)));
 }
 function ensureNews() { if (S.authed && S.news === null && !S.newsLoading) loadNews(); }
 async function loadNews() {
@@ -368,7 +385,7 @@ function homeView() {
   }).join('');
   const dayList = open.filter((t) => t.due_date === day).map(rowItem).join('') || '<div class="empty">Nothing due on this day.</div>';
 
-  const headlines = S.news ? S.news.items.slice(0, 3).map(newsItemHtml).join('') || '<div class="empty">No headlines yet. Add a source in Newsfeed.</div>' : '<div class="empty">Loading headlines…</div>';
+  const headlines = S.news ? S.news.items.slice(0, 3).map((i) => newsItemHtml(i, { photo: false })).join('') || '<div class="empty">No headlines yet. Add a source in Newsfeed.</div>' : '<div class="empty">Loading headlines…</div>';
 
   return `<div class="page-head"><div><h1>Home</h1><div class="sub">${headTotals()}</div></div><div class="actions">${themeBtn()}<button class="btn primary" data-act="new-task">${ICON.plus}New task</button></div></div>
     <div class="tldr-bar">${tldr}</div>
@@ -395,7 +412,10 @@ function newsView() {
   const topics = ['All', 'Tech', 'SEO', 'Marketing', 'Design', 'AI', 'Gaming', 'News', 'Reddit'];
   const items = news ? news.items.filter((i) => S.newsTopic === 'All' || i.topic === S.newsTopic) : [];
   const errs = new Map(((news && news.sources) || []).map((s) => [s.id, s]));
-  const list = !news ? '<div class="empty">Loading headlines…</div>' : items.map(newsItemHtml).join('') || '<div class="empty">No headlines yet. Add a source below, or switch one on.</div>';
+  const groups = new Map();
+  for (const i of items) { const k = dayLabel(i.date); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+  const list = !news ? '<div class="empty">Loading headlines…</div>'
+    : [...groups].map(([k, arr]) => `<div class="section-head news-day"><span>${esc(k)}</span></div>${arr.map((i) => newsItemHtml(i)).join('')}`).join('') || '<div class="empty">No headlines yet. Add a source below, or switch one on.</div>';
   const sourceRows = S.feeds.map((f) => {
     const st = errs.get(f.id);
     return `<div class="feed-row"><div class="grow"><strong>${esc(f.name)}</strong><div class="meta">${esc(f.topic)} · ${esc(f.url)}</div>${st?.error ? `<div class="late" style="font-size:12px">${esc(st.error)}</div>` : ''}</div>
@@ -407,7 +427,7 @@ function newsView() {
     .map(({ s, i }) => `<div class="feed-row"><div class="grow"><strong>${esc(s.name)}</strong><div class="meta">${esc(s.topic)}</div></div><button class="btn sm" data-act="add-suggested" data-index="${i}">Add</button></div>`).join('')
     || '<div class="empty">You have added all the suggested sources.</div>';
   return `<div class="page-head"><div><h1>Newsfeed</h1><div class="sub">Tech, SEO and marketing headlines from the sources you add</div></div><div class="actions">${themeBtn()}</div></div>
-    <div class="seg" style="margin-bottom:12px">${topics.map((t) => `<button class="${S.newsTopic === t ? 'on' : ''}" data-act="news-topic" data-topic="${t}">${t}</button>`).join('')}</div>
+    <div class="news-chips">${topics.map((t) => `<button class="news-chip${S.newsTopic === t ? ' on' : ''}" style="--c:${t === 'All' ? 'var(--ink)' : topicColor(t)}" data-act="news-topic" data-topic="${t}">${t}</button>`).join('')}</div>
     <section class="card-pane"><div class="section-head"><span>Latest</span><span class="muted">${news ? items.length + ' items' : ''}</span></div>${list}</section>
     <section class="card-pane"><div class="section-head"><span>Sources</span><span class="muted">Turn off to hide</span></div>${sourceRows}
       <div class="section-head" style="margin-top:14px"><span>Suggested</span><span class="muted">One tap to add</span></div>
@@ -444,6 +464,11 @@ const SUGGESTED_SOURCES = [
   { name: 'r/ObsidianMD', topic: 'Reddit', url: 'https://www.reddit.com/r/ObsidianMD/.rss' },
   { name: 'r/UI_Design', topic: 'Reddit', url: 'https://www.reddit.com/r/UI_Design/.rss' },
   { name: 'r/SEO', topic: 'Reddit', url: 'https://www.reddit.com/r/SEO/.rss' },
+  { name: 'r/homelab', topic: 'Reddit', url: 'https://www.reddit.com/r/homelab/.rss' },
+  { name: 'r/technology', topic: 'Reddit', url: 'https://www.reddit.com/r/technology/.rss' },
+  { name: 'r/EDC', topic: 'Reddit', url: 'https://www.reddit.com/r/EDC/.rss' },
+  { name: 'r/Backpacks', topic: 'Reddit', url: 'https://www.reddit.com/r/Backpacks/.rss' },
+  { name: 'r/SEO_Discussion', topic: 'Reddit', url: 'https://www.reddit.com/r/SEO_Discussion/.rss' },
 ];
 
 
