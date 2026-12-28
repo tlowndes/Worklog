@@ -1,0 +1,9 @@
+{
+  "appId": "uk.co.tomlowndes.worklog",
+  "appName": "Worklog",
+  "webDir": "../shared",
+  "server": {
+    "cleartext": true,
+    "allowNavigation": ["*"]
+  }
+}

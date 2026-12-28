@@ -1,0 +1,94 @@
+name: Build apps
+
+on:
+  push:
+    paths: ['apps/**', '.github/workflows/build-apps.yml']
+  pull_request:
+    paths: ['apps/**', '.github/workflows/build-apps.yml']
+  workflow_dispatch:
+
+jobs:
+  desktop-launch:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - name: Check the desktop app starts and stays open
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgtk-3-0 libnss3 libasound2t64 >/dev/null
+          node scripts/copy-shared.js
+          set +e
+          timeout 25 xvfb-run -a npx electron --no-sandbox . ; code=$?
+          echo "exit code $code (124 means it was still running when the timer stopped)"
+          test "$code" = "124"
+
+  desktop-mac:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Worklog-mac
+          path: apps/desktop/dist/*.dmg
+
+  desktop-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Worklog-windows
+          path: apps/desktop/dist/*.exe
+
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm install --no-audit --no-fund
+      - run: npx cap add android
+      - run: npx cap sync android
+      - name: Build debug APK
+        working-directory: apps/android/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Worklog-android-debug
+          path: apps/android/android/app/build/outputs/apk/debug/*.apk
