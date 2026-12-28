@@ -1,7 +1,7 @@
 const { app, BrowserWindow, Menu, shell } = require('electron');
 const path = require('path');
 
-const SETUP_PAGE = path.join(__dirname, '..', 'shared', 'index.html');
+const SETUP_PAGE = path.join(__dirname, 'shared', 'index.html');
 
 function openSetup(win, change) {
   win.loadFile(SETUP_PAGE, change ? { search: 'change=1' } : {});

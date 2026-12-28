@@ -7,14 +7,25 @@
   "scripts": {
     "start": "electron .",
     "dist:mac": "electron-builder --mac",
-    "dist:win": "electron-builder --win"
+    "dist:win": "electron-builder --win",
+    "prestart": "node scripts/copy-shared.js",
+    "predist:mac": "node scripts/copy-shared.js",
+    "predist:win": "node scripts/copy-shared.js"
   },
   "build": {
     "appId": "uk.co.tomlowndes.worklog",
     "productName": "Worklog",
-    "files": ["main.js", "../shared/**/*"],
-    "mac": { "target": "dmg" },
-    "win": { "target": "nsis" }
+    "files": [
+      "main.js",
+      "shared/**/*"
+    ],
+    "mac": {
+      "target": "dmg",
+      "identity": null
+    },
+    "win": {
+      "target": "nsis"
+    }
   },
   "devDependencies": {
     "electron": "^38.0.0",
