@@ -159,6 +159,8 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
 /* Login */
 .login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
 .login form { width: 100%; max-width: 360px; background: var(--card); border-radius: 18px; padding: 28px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--shadow); }
+.login .text-link { background: none; border: 0; color: var(--muted); font-weight: 600; padding: 0; text-align: center; }
+.login .text-link:hover { color: var(--ink); }
 .error { color: var(--red); font-size: 13px; min-height: 18px; }
 
 /* Toast */
@@ -195,7 +197,10 @@ textarea.input { height: auto; min-height: 90px; padding: 10px 12px; resize: ver
 .inline-form .input { flex: 1 1 140px; min-width: 0; }
 .user-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; }
 .user-list li { flex-wrap: wrap; }
-.token-panel { margin-top: 16px; }
+.token-panel, .recovery-panel { margin-top: 16px; }
+.recovery-count { margin: 0; }
+.recovery-codes { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; font-weight: 600; }
+.recovery-codes li { padding: 8px 10px; border-radius: 8px; background: var(--card); }
 .token-once { padding: 12px; border-radius: 10px; background: var(--col); display: flex; flex-direction: column; gap: 10px; }
 .token-once p { margin: 0; }
 .token-once-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
