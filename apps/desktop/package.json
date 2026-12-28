@@ -1,0 +1,23 @@
+{
+  "name": "worklog-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mac and Windows shell for Worklog",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win"
+  },
+  "build": {
+    "appId": "uk.co.tomlowndes.worklog",
+    "productName": "Worklog",
+    "files": ["main.js", "../shared/**/*"],
+    "mac": { "target": "dmg" },
+    "win": { "target": "nsis" }
+  },
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^26.0.0"
+  }
+}
