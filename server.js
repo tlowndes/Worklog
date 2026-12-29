@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { writeZip, readZip } = require('./lib/zip');
 const dns = require('node:dns').promises;
-const { parseFeed, isPrivateAddress, redditSubreddit } = require('./lib/feeds');
+const { parseFeed, isPrivateAddress, redditSubreddit, isAdultSubreddit } = require('./lib/feeds');
 const { fetchRedditFeed } = require('./lib/reddit');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -502,7 +502,7 @@ async function fetchFeed(feed) {
   const sub = redditSubreddit(feed.url);
   try {
     if (sub) {
-      // Subreddits: Reddit OAuth listing. Adult subreddits and adult posts are left out.
+      // Subreddits: old.reddit.com RSS, or OAuth when keys are set. Adult communities and posts are left out.
       entry.items = await fetchRedditFeed(sub);
     } else {
       let target = feed.url, done = false;
@@ -708,6 +708,8 @@ async function api(req, res, url) {
     const name = cleanText(b.name, 60); need(name, 'Name is required');
     need(FEED_TOPICS.includes(b.topic), 'Pick a topic');
     const url = await checkFeedUrl(b.url);
+    const sub = redditSubreddit(url);
+    if (sub && isAdultSubreddit(sub)) throw new HttpError(400, 'Adult subreddits are not allowed');
     const r = db.prepare('INSERT INTO feeds (user_id, name, url, topic, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(uid, name, url, b.topic, now());
     return send(res, 201, { id: Number(r.lastInsertRowid) });
   }

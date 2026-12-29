@@ -20,7 +20,7 @@ No dependencies: Node 22's built-in SQLite, plain HTML/CSS/JS, no build step.
 ```bash
 git clone https://github.com/tlowndes/Worklog.git
 cd Worklog
-cp .env.example .env        # then set APP_PASSWORD in .env (and Reddit keys if you want subreddit feeds)
+cp .env.example .env        # then set APP_PASSWORD in .env
 docker compose up -d --build
 ```
 
@@ -39,8 +39,6 @@ Needs Node 22.13 or newer.
 ```bash
 APP_PASSWORD=your-password npm start
 ```
-
-For subreddit feeds, also set `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET` (see **Reddit feeds** below).
 
 ## Users
 
@@ -84,25 +82,22 @@ docker exec worklog node scripts/reset-password.js admin 'new-password-here' --d
 | `DATA_DIR` | `./data` (`/data` in Docker) | Where the database lives |
 | `SESSION_SECRET` | generated | Signs login cookies. Generated once and saved in the data folder if not set. |
 | `TZ` | `Europe/London` (compose) | Server time zone |
-| `REDDIT_CLIENT_ID` | none | Client id of a Reddit script or web app. Needed for subreddit feeds. |
-| `REDDIT_CLIENT_SECRET` | none | Client secret of that Reddit app. Keep it private. |
+| `REDDIT_CLIENT_ID` | none | Optional. Client id of a Reddit script or web app. When both keys are set, Worklog tries the official API first. |
+| `REDDIT_CLIENT_SECRET` | none | Optional. Client secret of that Reddit app. Keep it private. |
 | `REDDIT_USER_AGENT` | `linux:worklog:v1.0.0 (by /u/worklog)` | User-Agent sent to Reddit, in the form `<platform>:<app ID>:<version> (by /u/<reddit username>)`. |
 
 ## Reddit feeds
 
-Reddit no longer allows anonymous JSON requests, so subreddit sources need an official API app. Other news sources keep working if these keys are missing; Reddit sources then show **Reddit needs an API key: add REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET**.
+Subreddit sources work without API keys. Worklog reads the hot listing from `https://old.reddit.com/r/<name>/.rss`, caches each subreddit, and waits between Reddit requests. If Reddit answers 429, the source shows **Reddit is rate-limiting requests. Try again later.** and Worklog backs off.
 
-1. Sign in at [reddit.com/prefs/apps](https://www.reddit.com/prefs/apps) and choose **create another app…**
-2. Pick **script** (simplest for a home server) or **web app**. Name it Worklog. For a web app, any redirect URI such as `http://localhost:3000` is fine; Worklog does not use it.
-3. Copy the client id (the string under the app name) and the secret.
-4. Put them in `.env`:
-   ```bash
-   REDDIT_CLIENT_ID=your-client-id
-   REDDIT_CLIENT_SECRET=your-client-secret
-   ```
-5. Restart: `docker compose up -d --build`
+Reddit no longer offers self-serve API apps to everyone (`prefs/apps` can fail with “Max clients have been reached”). If you already have a client id and secret, put them in `.env` and Worklog will use the official API, then fall back to RSS if that call fails:
 
-Adult (over 18) subreddits are still rejected, and adult posts are still left out of listings.
+```bash
+REDDIT_CLIENT_ID=your-client-id
+REDDIT_CLIENT_SECRET=your-client-secret
+```
+
+Adult communities are refused when you add them, including well-known names such as r/gonewild. RSS has no over-18 flag, so Worklog also drops posts with NSFW markers in the feed and obvious adult titles, and refuses a subreddit whose feed redirects to an over-18 or quarantine page. The message is **Adult subreddits are not allowed**.
 
 ## Reaching it from outside your home
 
