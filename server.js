@@ -7,7 +7,8 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { writeZip, readZip } = require('./lib/zip');
 const dns = require('node:dns').promises;
-const { parseFeed, isPrivateAddress, redditSubreddit, parseRedditListing } = require('./lib/feeds');
+const { parseFeed, isPrivateAddress, redditSubreddit } = require('./lib/feeds');
+const { fetchRedditFeed } = require('./lib/reddit');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -494,18 +495,6 @@ async function checkFeedUrl(raw) {
   return u.href;
 }
 
-// Subreddits: adult subreddits and adult posts are left out.
-async function fetchRedditFeed(sub, entry) {
-  const headers = { 'User-Agent': 'Worklog/1.0 (self-hosted feed reader)' };
-  const about = await fetch(`https://www.reddit.com/r/${sub}/about.json`, { headers, signal: AbortSignal.timeout(8000) });
-  if (!about.ok) throw new Error(`Reddit answered ${about.status}`);
-  if ((await about.json()).data?.over18) throw new Error('Adult subreddits are not allowed');
-  const list = await fetch(`https://www.reddit.com/r/${sub}/hot.json?limit=25&raw_json=1`, { headers, signal: AbortSignal.timeout(8000) });
-  if (!list.ok) throw new Error(`Reddit answered ${list.status}`);
-  entry.items = parseRedditListing(await list.json());
-  if (!entry.items.length) throw new Error('No safe headlines found');
-}
-
 async function fetchFeed(feed) {
   const hit = newsCache.get(feed.id);
   if (hit && hit.url === feed.url && now() - hit.at < NEWS_TTL) return hit;
@@ -513,7 +502,8 @@ async function fetchFeed(feed) {
   const sub = redditSubreddit(feed.url);
   try {
     if (sub) {
-      await fetchRedditFeed(sub, entry);
+      // Subreddits: Reddit OAuth listing. Adult subreddits and adult posts are left out.
+      entry.items = await fetchRedditFeed(sub);
     } else {
       let target = feed.url, done = false;
       for (let hop = 0; hop < 4 && !done; hop++) {
