@@ -365,6 +365,18 @@ test('static text assets are not cached and index.html versions app.js and style
   assert.strictEqual(await css.text(), fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8'));
 });
 
+test('installed-app chrome leaves room for the status bar and home indicator', async () => {
+  const html = await (await fetch(BASE + '/')).text();
+  const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+  const manifest = JSON.parse(await (await fetch(BASE + '/manifest.webmanifest')).text());
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /apple-mobile-web-app-capable/);
+  assert.strictEqual(manifest.display, 'standalone');
+  assert.match(css, /\.m-top \{[^}]*safe-area-inset-top/);
+  assert.match(css, /\.tabs \{[^}]*safe-area-inset-bottom/);
+  assert.match(css, /\.sidebar \{[^}]*safe-area-inset-top/);
+});
+
 test('projects carry a status, and news sources reject local addresses', async () => {
   const st = (await req('GET', '/api/state')).data;
   const fl = st.clients.find((c) => c.name === 'Freelance');
