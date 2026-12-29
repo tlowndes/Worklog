@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { parseFeed, isPrivateAddress, redditSubreddit, parseRedditListing } = require('../lib/feeds');
+const { parseFeed, isPrivateAddress, redditSubreddit, parseRedditListing, parseRedditRss, isAdultSubreddit } = require('../lib/feeds');
 
 test('parses RSS items with CDATA, entities and dates', () => {
   const xml = '<rss><channel><item><title><![CDATA[Hello &amp; welcome]]></title><link>https://a.example/1</link><pubDate>Thu, 25 Dec 2026 08:00:00 GMT</pubDate></item></channel></rss>';
@@ -61,4 +61,14 @@ test('Reddit: takes the post text and a preview image', () => {
   const [it] = parseRedditListing(json);
   assert.strictEqual(it.summary, 'Body text');
   assert.strictEqual(it.image, 'https://i.example/p.jpg');
+});
+
+test('Reddit RSS: drops NSFW entries and refuses an adult feed header', () => {
+  const xml = `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+    <entry><title>Safe</title><link href="https://www.reddit.com/r/x/comments/a/s/"/><category term="x" label="r/x"/></entry>
+    <entry><title>Flagged</title><link href="https://www.reddit.com/r/x/comments/b/f/"/><category term="nsfw" label="nsfw"/><media:thumbnail url="https://www.redditstatic.com/nsfw.png"/></entry>
+  </feed>`;
+  assert.deepStrictEqual(parseRedditRss(xml).map((i) => i.title), ['Safe']);
+  assert.throws(() => parseRedditRss('<feed><category term="nsfw" label="r/nsfw"/><title>nsfw</title></feed>'), { message: 'Adult subreddits are not allowed' });
+  assert.ok(isAdultSubreddit('rule34'));
 });

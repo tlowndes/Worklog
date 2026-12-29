@@ -13,6 +13,10 @@ const S = {
   tokens: null,          // API token metadata; never holds a raw token
   tokensError: null,
   newToken: null,        // { id, label, token } shown once after create; memory only
+  recoveryRemaining: null,
+  recoveryError: null,
+  newRecoveryCodes: null, // shown once after generate; memory only
+  forgotPassword: false,
   menu: false,           // phone menu open
   homeDay: null,         // day picked in the Home 14-day strip (ISO), null = today
   feeds: [], news: null, newsLoading: false, newsTopic: 'All', feedFormOpen: false,
@@ -86,7 +90,7 @@ function clientOptions(selected, { exclude = [], allowNone = true, noneLabel = '
 // ---------- API ----------
 async function call(method, url, body) {
   const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
-  if (res.status === 401 && !url.startsWith('/api/login')) { S.authed = false; S.newToken = null; S.tokens = null; S.tokensError = null; render(); throw new Error('Not logged in'); }
+  if (res.status === 401 && !url.startsWith('/api/login') && url !== '/api/password-reset') { S.authed = false; S.newToken = null; S.tokens = null; S.tokensError = null; S.newRecoveryCodes = null; S.recoveryRemaining = null; S.recoveryError = null; render(); throw new Error('Not logged in'); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Something went wrong');
   return data;
@@ -151,7 +155,7 @@ const themeBtn = () => { const dark = document.documentElement.dataset.theme ===
 const VIEWS = ['home', 'newsfeed', 'today', 'board', 'timesheet', 'reports', 'wins', 'reminders', 'clients', 'account'];
 function currentView() { const h = location.hash.replace(/^#\/?/, ''); const v = h === 'stats' ? 'reports' : h; return VIEWS.includes(v) ? v : 'home'; }
 window.addEventListener('hashchange', () => {
-  if (currentView() !== 'account') S.newToken = null;
+  if (currentView() !== 'account') { S.newToken = null; S.newRecoveryCodes = null; }
   S.menu = false;
   render();
 });
@@ -769,7 +773,61 @@ function accountView() {
     <form class="inline-form" data-form="new-user"><input class="input" name="username" placeholder="Username" required pattern="[A-Za-z0-9_.\\-]{2,40}"><input class="input" type="password" name="password" placeholder="Password (8+)" minlength="8" required><button class="btn primary">Add user</button></form>
   </div>` : '';
   return `<div class="page-head"><div><h1>Account</h1><div class="sub">Signed in as ${esc(me.username || '')}</div></div></div>
-    <div class="acct-grid">${pwForm}${tfa}${backupPanel}</div>${tokenPanel()}${adminPanel}`;
+    <div class="acct-grid">${pwForm}${tfa}${backupPanel}</div>${recoveryPanel()}${tokenPanel()}${adminPanel}`;
+}
+function recoveryPanel() {
+  ensureRecoveryCodes();
+  const once = S.newRecoveryCodes ? `<div class="token-once" role="status">
+      <p><strong>Copy these recovery codes now.</strong> They will not be shown again. Each code resets your password once.</p>
+      <ul class="recovery-codes">${S.newRecoveryCodes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+      <div class="token-once-row">
+        <button type="button" class="btn primary" data-act="copy-recovery">Copy codes</button>
+        <button type="button" class="btn" data-act="dismiss-recovery">Done</button>
+      </div>
+    </div>` : '';
+  let count;
+  if (S.recoveryError) {
+    count = `<div class="empty">${esc(S.recoveryError)} <button type="button" class="btn sm" data-act="retry-recovery">Try again</button></div>`;
+  } else if (S.recoveryRemaining == null) {
+    count = `<div class="muted">Loading recovery codes…</div>`;
+  } else {
+    const n = S.recoveryRemaining;
+    count = `<p class="recovery-count"><strong>${n}</strong> unused recovery ${n === 1 ? 'code' : 'codes'} left.</p>`;
+  }
+  return `<div class="acct-panel recovery-panel"><h2>Recovery codes</h2>
+    <p class="muted">If you forget your password, use one unused code on the login screen. Codes are stored hashed, work once, and do not replace your authenticator if two-step login is on.</p>
+    ${once}
+    ${count}
+    <form data-form="recovery-codes">
+      <label class="field"><span>Current password</span><input class="input" type="password" name="password" autocomplete="current-password" required></label>
+      <div class="modal-foot"><button class="btn primary">${S.recoveryRemaining ? 'Replace recovery codes' : 'Generate recovery codes'}</button></div>
+    </form>
+  </div>`;
+}
+let pendingRecovery = false;
+function ensureRecoveryCodes() {
+  if (S.recoveryRemaining != null || S.recoveryError || pendingRecovery) return;
+  pendingRecovery = true;
+  call('GET', '/api/me/recovery-codes').then((r) => {
+    S.recoveryRemaining = r.remaining; S.recoveryError = null;
+    if (currentView() === 'account') render();
+  }).catch((e) => {
+    S.recoveryError = e.message || 'Could not load recovery codes';
+    if (currentView() === 'account') render();
+    toastErr(e);
+  }).finally(() => { pendingRecovery = false; });
+}
+async function copyNewRecoveryCodes() {
+  const codes = S.newRecoveryCodes;
+  if (!codes?.length) return;
+  const text = codes.join('\n');
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else throw new Error('clipboard unavailable');
+    toast('Recovery codes copied');
+  } catch {
+    toast('Copy the recovery codes and store them somewhere safe');
+  }
 }
 function tokenPanel() {
   ensureTokens();
@@ -848,12 +906,23 @@ function loginView() {
     <label class="field"><span>Code</span><input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
     <div class="error" role="alert"></div>
     <button class="btn primary">Check code</button></form></div>`;
+  if (S.forgotPassword) return `<div class="login"><form data-form="password-reset">
+    <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
+    <p class="muted">Enter your username, one unused recovery code, and a new password. If two-step login is on, you will still need your authenticator app after the reset.</p>
+    <label class="field"><span>Username</span><input class="input" name="username" autocomplete="username" required></label>
+    <label class="field"><span>Recovery code</span><input class="input" name="code" autocomplete="one-time-code" spellcheck="false" required></label>
+    <label class="field"><span>New password (8+ characters)</span><input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+    <label class="field"><span>Confirm new password</span><input class="input" type="password" name="confirm" autocomplete="new-password" minlength="8" required></label>
+    <div class="error" role="alert"></div>
+    <button class="btn primary">Reset password</button>
+    <button type="button" class="text-link" data-act="show-login">Back to log in</button></form></div>`;
   return `<div class="login"><form data-form="login">
     <div class="brand"><span class="brand-mark">${ICON.logo}</span>Worklog</div>
     <label class="field"><span>Username</span><input class="input" name="username" autocomplete="username" required></label>
     <label class="field"><span>Password</span><input class="input" type="password" name="password" autocomplete="current-password" required></label>
     <div class="error" role="alert"></div>
-    <button class="btn primary">Log in</button></form></div>`;
+    <button class="btn primary">Log in</button>
+    <button type="button" class="text-link" data-act="forgot-password">Forgot password?</button></form></div>`;
 }
 
 // ---------- Events ----------
@@ -892,7 +961,12 @@ root.addEventListener('click', async (ev) => {
     case 'sheet-prev': S.sheetOffset--; return render();
     case 'sheet-next': S.sheetOffset = Math.min(0, S.sheetOffset + 1); return render();
     case 'export': return exportCsv();
-    case 'logout': await call('POST', '/api/logout').catch(() => {}); Object.assign(S, { authed: false, pending2fa: false, twofaSetup: null, me: null, users: null, tokens: null, tokensError: null, newToken: null }); return render();
+    case 'logout': await call('POST', '/api/logout').catch(() => {}); Object.assign(S, { authed: false, pending2fa: false, twofaSetup: null, me: null, users: null, tokens: null, tokensError: null, newToken: null, recoveryRemaining: null, recoveryError: null, newRecoveryCodes: null, forgotPassword: false }); return render();
+    case 'forgot-password': S.forgotPassword = true; return render();
+    case 'show-login': S.forgotPassword = false; return render();
+    case 'copy-recovery': return copyNewRecoveryCodes();
+    case 'dismiss-recovery': S.newRecoveryCodes = null; return render();
+    case 'retry-recovery': S.recoveryRemaining = null; S.recoveryError = null; return render();
     case '2fa-setup': return act(call('POST', '/api/me/2fa/setup').then((r) => { S.twofaSetup = r; }));
     case 'copy-token': return copyNewToken();
     case 'dismiss-token': S.newToken = null; return render();
@@ -937,6 +1011,16 @@ root.addEventListener('submit', async (ev) => {
       try { await call('POST', '/api/login/2fa', { code: f.code }); } catch (e) { form.querySelector('.error').textContent = e.message; return; }
       S.pending2fa = false; S.authed = true; await refresh(); return;
     }
+    if (kind === 'password-reset') {
+      if (f.password !== f.confirm) { form.querySelector('.error').textContent = 'New passwords do not match'; return; }
+      try {
+        const r = await call('POST', '/api/password-reset', { username: f.username, code: f.code, password: f.password });
+        S.forgotPassword = false;
+        render();
+        toast(r.totp_enabled ? 'Password reset. Log in with the new password and your authenticator code.' : 'Password reset. Log in with your new password.');
+      } catch (e) { form.querySelector('.error').textContent = e.message; }
+      return;
+    }
     if (kind === 'restore') {
       const file = form.querySelector('input[type=file]')?.files?.[0];
       if (!file) return toast('Choose a backup zip first');
@@ -951,6 +1035,16 @@ root.addEventListener('submit', async (ev) => {
       } catch (e) { return toastErr(e); }
     }
     if (kind === 'password') { form.reset(); return act(call('POST', '/api/me/password', { current: f.current, next: f.next }), 'Password changed'); }
+    if (kind === 'recovery-codes') {
+      if (S.recoveryRemaining && !confirm('Replace your recovery codes? Unused old codes will stop working.')) return;
+      const made = await call('POST', '/api/me/recovery-codes', { password: f.password });
+      S.newRecoveryCodes = made.codes;
+      S.recoveryRemaining = made.remaining;
+      S.recoveryError = null;
+      form.reset();
+      render();
+      return;
+    }
     if (kind === 'new-token') {
       const made = await call('POST', '/api/me/tokens', { label: f.label });
       S.newToken = { id: made.id, label: made.label, token: made.token };

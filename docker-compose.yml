@@ -8,5 +8,8 @@ services:
     environment:
       - APP_PASSWORD=${APP_PASSWORD:?Set APP_PASSWORD in .env}
       - TZ=Europe/London
+      - REDDIT_CLIENT_ID=${REDDIT_CLIENT_ID:-}
+      - REDDIT_CLIENT_SECRET=${REDDIT_CLIENT_SECRET:-}
+      - REDDIT_USER_AGENT=${REDDIT_USER_AGENT:-}
     volumes:
       - ./data:/data

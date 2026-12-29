@@ -7,7 +7,8 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { writeZip, readZip } = require('./lib/zip');
 const dns = require('node:dns').promises;
-const { parseFeed, isPrivateAddress, redditSubreddit, parseRedditListing } = require('./lib/feeds');
+const { parseFeed, isPrivateAddress, redditSubreddit, isAdultSubreddit } = require('./lib/feeds');
+const { fetchRedditFeed } = require('./lib/reddit');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -128,6 +129,19 @@ CREATE TABLE IF NOT EXISTS feeds (
 );
 CREATE INDEX IF NOT EXISTS idx_feeds_user ON feeds(user_id);
 `);
+// Session generation: bumping this signs the user out everywhere (password reset).
+const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userCols.includes('session_gen')) db.exec('ALTER TABLE users ADD COLUMN session_gen INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON recovery_codes(user_id);
+`);
 
 // ---------- Passwords and 2FA ----------
 function hashPassword(pw) {
@@ -184,6 +198,52 @@ function totpCheck(secretB32, code) {
 }
 const newTotpSecret = () => b32encode(crypto.randomBytes(20));
 
+const RECOVERY_CODE_COUNT = 10;
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const normalizeRecoveryCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const hashRecoveryCode = (c) => crypto.createHash('sha256').update(normalizeRecoveryCode(c)).digest('hex');
+function newRecoveryCode() {
+  const bytes = crypto.randomBytes(12);
+  let raw = '';
+  for (const b of bytes) raw += RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length];
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+function remainingRecoveryCodes(uid) {
+  return db.prepare('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ? AND used_at IS NULL').get(uid).n;
+}
+function replaceRecoveryCodes(uid) {
+  const codes = Array.from({ length: RECOVERY_CODE_COUNT }, newRecoveryCode);
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(uid);
+    const ins = db.prepare('INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)');
+    const t = now();
+    for (const code of codes) ins.run(uid, hashRecoveryCode(code), t);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return codes;
+}
+function consumeRecoveryCode(uid, code) {
+  const want = Buffer.from(hashRecoveryCode(code), 'hex');
+  const rows = uid ? db.prepare('SELECT id, code_hash FROM recovery_codes WHERE user_id = ? AND used_at IS NULL').all(uid) : [];
+  let matched = null;
+  for (const row of rows) {
+    const got = Buffer.from(row.code_hash, 'hex');
+    if (got.length === want.length && crypto.timingSafeEqual(got, want)) matched = row;
+  }
+  // Dummy compare so a missing user takes a similar path.
+  if (!uid) crypto.timingSafeEqual(want, Buffer.from(hashRecoveryCode('AAAA-AAAA-AAAA'), 'hex'));
+  if (!matched) return false;
+  const r = db.prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL').run(now(), matched.id);
+  return r.changes === 1;
+}
+function bumpSessions(uid) {
+  db.prepare('UPDATE users SET session_gen = session_gen + 1 WHERE id = ?').run(uid);
+}
+
 // ---------- Users ----------
 function seedGroups(uid) {
   if (db.prepare('SELECT COUNT(*) AS n FROM clients WHERE user_id = ?').get(uid).n > 0) return;
@@ -237,22 +297,28 @@ function currentUser(req) {
     return db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) || null;
   }
   const parts = readToken(cookieValue(req, COOKIE));
-  if (!parts || parts.length !== 2 || !(Number(parts[1]) > now())) return null;
-  return db.prepare('SELECT * FROM users WHERE id = ?').get(Number(parts[0])) || null;
+  if (!parts || (parts.length !== 2 && parts.length !== 3) || !(Number(parts[1]) > now())) return null;
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(parts[0])) || null;
+  if (!u) return null;
+  const gen = Number(u.session_gen) || 0;
+  // Old cookies have no generation; they stay valid until the first password reset.
+  if (parts.length === 2) return gen === 0 ? u : null;
+  return Number(parts[2]) === gen ? u : null;
 }
 const isSecure = (req) => (req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '');
-const sessionCookie = (req, uid) =>
-  `${COOKIE}=${makeToken([uid, now() + SESSION_DAYS * 864e5])}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${isSecure(req)}`;
+const sessionCookie = (req, uid, gen = 0) =>
+  `${COOKIE}=${makeToken([uid, now() + SESSION_DAYS * 864e5, gen])}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${isSecure(req)}`;
 const clearCookie = (req, name) => `${name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${isSecure(req)}`;
 
 const failedLogins = new Map(); // ip -> { count, until }
-function throttle(ip) {
-  const f = failedLogins.get(ip);
+const failedResets = new Map();
+function throttle(ip, bag = failedLogins) {
+  const f = bag.get(ip);
   if (f && f.until > now()) throw new HttpError(429, 'Too many attempts. Try again in a minute.');
 }
-function recordFail(ip) {
-  const count = (failedLogins.get(ip)?.count || 0) + 1;
-  failedLogins.set(ip, { count, until: count >= 5 ? now() + 60e3 : 0 });
+function recordFail(ip, bag = failedLogins) {
+  const count = (bag.get(ip)?.count || 0) + 1;
+  bag.set(ip, { count, until: count >= 5 ? now() + 60e3 : 0 });
 }
 
 // ---------- Helpers ----------
@@ -429,18 +495,6 @@ async function checkFeedUrl(raw) {
   return u.href;
 }
 
-// Subreddits: adult subreddits and adult posts are left out.
-async function fetchRedditFeed(sub, entry) {
-  const headers = { 'User-Agent': 'Worklog/1.0 (self-hosted feed reader)' };
-  const about = await fetch(`https://www.reddit.com/r/${sub}/about.json`, { headers, signal: AbortSignal.timeout(8000) });
-  if (!about.ok) throw new Error(`Reddit answered ${about.status}`);
-  if ((await about.json()).data?.over18) throw new Error('Adult subreddits are not allowed');
-  const list = await fetch(`https://www.reddit.com/r/${sub}/hot.json?limit=25&raw_json=1`, { headers, signal: AbortSignal.timeout(8000) });
-  if (!list.ok) throw new Error(`Reddit answered ${list.status}`);
-  entry.items = parseRedditListing(await list.json());
-  if (!entry.items.length) throw new Error('No safe headlines found');
-}
-
 async function fetchFeed(feed) {
   const hit = newsCache.get(feed.id);
   if (hit && hit.url === feed.url && now() - hit.at < NEWS_TTL) return hit;
@@ -448,7 +502,8 @@ async function fetchFeed(feed) {
   const sub = redditSubreddit(feed.url);
   try {
     if (sub) {
-      await fetchRedditFeed(sub, entry);
+      // Subreddits: old.reddit.com RSS, or OAuth when keys are set. Adult communities and posts are left out.
+      entry.items = await fetchRedditFeed(sub);
     } else {
       let target = feed.url, done = false;
       for (let hop = 0; hop < 4 && !done; hop++) {
@@ -494,24 +549,45 @@ async function api(req, res, url) {
     }
     failedLogins.delete(ip);
     if (u.totp_enabled) {
-      const pending = makeToken(['2fa', u.id, now() + 5 * 60e3]);
+      const pending = makeToken(['2fa', u.id, now() + 5 * 60e3, Number(u.session_gen) || 0]);
       return send(res, 200, { totp: true }, { 'Set-Cookie': `${PENDING}=${encodeURIComponent(pending)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=300${isSecure(req)}` });
     }
-    return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, u.id) });
+    return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, u.id, Number(u.session_gen) || 0) });
   }
   // Login step 2: 2FA code
   if (p === '/api/login/2fa' && m === 'POST') {
     throttle(ip);
     const parts = readToken(cookieValue(req, PENDING));
-    if (!parts || parts.length !== 3 || parts[0] !== '2fa' || !(Number(parts[2]) > now())) throw new HttpError(401, 'Log in again');
+    if (!parts || (parts.length !== 3 && parts.length !== 4) || parts[0] !== '2fa' || !(Number(parts[2]) > now())) throw new HttpError(401, 'Log in again');
     const b = await readBody(req);
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(parts[1]));
-    if (!u || !u.totp_enabled || !totpCheck(u.totp_secret, b.code)) {
+    const gen = Number(u?.session_gen) || 0;
+    const pendingGen = parts.length === 4 ? Number(parts[3]) : 0;
+    if (!u || pendingGen !== gen || !u.totp_enabled || !totpCheck(u.totp_secret, b.code)) {
       recordFail(ip);
       throw new HttpError(401, 'Wrong code');
     }
     failedLogins.delete(ip);
-    return send(res, 200, { ok: true }, { 'Set-Cookie': [sessionCookie(req, u.id), clearCookie(req, PENDING)] });
+    return send(res, 200, { ok: true }, { 'Set-Cookie': [sessionCookie(req, u.id, gen), clearCookie(req, PENDING)] });
+  }
+  // Self-service password reset with a single-use recovery code. No email required.
+  if (p === '/api/password-reset' && m === 'POST') {
+    throttle(ip, failedResets);
+    const b = await readBody(req);
+    const username = String(b.username || '').trim();
+    const next = String(b.password || '');
+    need(next.length >= MIN_PASSWORD, `New password must be at least ${MIN_PASSWORD} characters`);
+    const u = username ? db.prepare('SELECT * FROM users WHERE username = ?').get(username) : null;
+    const used = consumeRecoveryCode(u ? u.id : 0, b.code);
+    if (!u || !used) {
+      recordFail(ip, failedResets);
+      throw new HttpError(401, 'Wrong username or recovery code');
+    }
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(next), u.id);
+    bumpSessions(u.id);
+    failedResets.delete(ip);
+    // 2FA stays on: a recovery code resets the password only, and login still asks for the authenticator.
+    return send(res, 200, { ok: true, totp_enabled: !!u.totp_enabled });
   }
   if (p === '/api/logout' && m === 'POST') {
     return send(res, 200, { ok: true }, { 'Set-Cookie': [clearCookie(req, COOKIE), clearCookie(req, PENDING)] });
@@ -553,6 +629,17 @@ async function api(req, res, url) {
     need(String(b.next || '').length >= MIN_PASSWORD, `New password must be at least ${MIN_PASSWORD} characters`);
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(b.next)), uid);
     return send(res, 200, { ok: true });
+  }
+  if (p === '/api/me/recovery-codes' && m === 'GET') {
+    need(!req.headers.authorization, 'Sign in with a browser to manage recovery codes');
+    return send(res, 200, { remaining: remainingRecoveryCodes(uid) });
+  }
+  if (p === '/api/me/recovery-codes' && m === 'POST') {
+    need(!req.headers.authorization, 'Sign in with a browser to manage recovery codes');
+    const b = await readBody(req);
+    need(verifyPassword(String(b.password || ''), user.password_hash), 'Password is wrong');
+    const codes = replaceRecoveryCodes(uid);
+    return send(res, 200, { codes, remaining: codes.length });
   }
   if (p === '/api/me/2fa/setup' && m === 'POST') {
     const secret = newTotpSecret();
@@ -601,6 +688,7 @@ async function api(req, res, url) {
       const b = await readBody(req);
       need(String(b.password || '').length >= MIN_PASSWORD, `Password must be at least ${MIN_PASSWORD} characters`);
       db.prepare('UPDATE users SET password_hash = ?, totp_enabled = 0, totp_secret = NULL WHERE id = ?').run(hashPassword(String(b.password)), id);
+      bumpSessions(id);
       return send(res, 200, { ok: true });
     }
     if (!mm[2] && m === 'DELETE') {
@@ -620,6 +708,8 @@ async function api(req, res, url) {
     const name = cleanText(b.name, 60); need(name, 'Name is required');
     need(FEED_TOPICS.includes(b.topic), 'Pick a topic');
     const url = await checkFeedUrl(b.url);
+    const sub = redditSubreddit(url);
+    if (sub && isAdultSubreddit(sub)) throw new HttpError(400, 'Adult subreddits are not allowed');
     const r = db.prepare('INSERT INTO feeds (user_id, name, url, topic, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(uid, name, url, b.topic, now());
     return send(res, 201, { id: Number(r.lastInsertRowid) });
   }
