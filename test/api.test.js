@@ -365,6 +365,23 @@ test('static text assets are not cached and index.html versions app.js and style
   assert.strictEqual(await css.text(), fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8'));
 });
 
+test('task status: done stops the timer and keeps the hours; undo restores the status', async () => {
+  const made = await req('POST', '/api/tasks', { title: 'Status check' });
+  const id = made.data.id;
+  await req('POST', `/api/tasks/${id}/start`);
+  let st = await req('GET', '/api/state');
+  assert.ok(st.data.running && st.data.running.task_id === id);
+  assert.strictEqual((await req('POST', `/api/tasks/${id}/status`, { status: 'done' })).status, 200);
+  st = await req('GET', '/api/state');
+  assert.strictEqual(st.data.running, null);
+  assert.strictEqual(st.data.tasks.find((t) => t.id === id).status, 'done');
+  // Undo: back to the status it had (todo)
+  await req('POST', `/api/tasks/${id}/status`, { status: 'todo' });
+  st = await req('GET', '/api/state');
+  assert.strictEqual(st.data.tasks.find((t) => t.id === id).status, 'todo');
+  assert.strictEqual((await req('POST', `/api/tasks/${id}/status`, { status: 'nope' })).status, 400);
+});
+
 test('projects carry a status, and news sources reject local addresses', async () => {
   const st = (await req('GET', '/api/state')).data;
   const fl = st.clients.find((c) => c.name === 'Freelance');
