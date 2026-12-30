@@ -6,6 +6,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { writeZip, readZip } = require('./lib/zip');
+const dns = require('node:dns').promises;
+const { parseFeed, isPrivateAddress, redditSubreddit, parseRedditListing } = require('./lib/feeds');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -109,9 +111,22 @@ for (const t of ['clients', 'tasks']) {
   const cols = db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   if (!cols.includes('user_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE`);
 }
+// Projects: each sub-client carries a status for the Home page.
+const clientCols = db.prepare('PRAGMA table_info(clients)').all().map((c) => c.name);
+if (!clientCols.includes('status')) db.exec("ALTER TABLE clients ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','idea','done'))");
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id);
+CREATE TABLE IF NOT EXISTS feeds (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feeds_user ON feeds(user_id);
 `);
 
 // ---------- Passwords and 2FA ----------
@@ -396,6 +411,71 @@ function restoreBackup(uid, buf) {
   return { ok: true, clients: clients.length, tasks: tasks.length, entries: entries.length, wins: wins.length };
 }
 
+// ---------- Project status and news sources ----------
+const CLIENT_STATUSES = ['active', 'paused', 'idea', 'done'];
+const FEED_TOPICS = ['Tech', 'SEO', 'Marketing', 'Design', 'AI', 'Gaming', 'News', 'Reddit', 'Other'];
+const NEWS_TTL = 3 * 60 * 60e3;             // each source is fetched at most every three hours
+const newsCache = new Map();                 // feed id -> { url, at, items, error }
+
+// A feed address must be web only, and never a local or private network address.
+async function checkFeedUrl(raw) {
+  let u;
+  try { u = new URL(String(raw || '').trim()); } catch { throw new HttpError(400, 'Enter a full web address'); }
+  need(['http:', 'https:'].includes(u.protocol), 'Only web addresses (http or https) are allowed');
+  need(u.href.length <= 500, 'That address is too long');
+  let addrs;
+  try { addrs = await dns.lookup(u.hostname, { all: true }); } catch { throw new HttpError(400, 'That address could not be found'); }
+  need(!addrs.some((a) => isPrivateAddress(a.address)), 'Local network addresses are not allowed');
+  return u.href;
+}
+
+// Subreddits: adult subreddits and adult posts are left out.
+async function fetchRedditFeed(sub, entry) {
+  const headers = { 'User-Agent': 'Worklog/1.0 (self-hosted feed reader)' };
+  const about = await fetch(`https://www.reddit.com/r/${sub}/about.json`, { headers, signal: AbortSignal.timeout(8000) });
+  if (!about.ok) throw new Error(`Reddit answered ${about.status}`);
+  if ((await about.json()).data?.over18) throw new Error('Adult subreddits are not allowed');
+  const list = await fetch(`https://www.reddit.com/r/${sub}/hot.json?limit=25&raw_json=1`, { headers, signal: AbortSignal.timeout(8000) });
+  if (!list.ok) throw new Error(`Reddit answered ${list.status}`);
+  entry.items = parseRedditListing(await list.json());
+  if (!entry.items.length) throw new Error('No safe headlines found');
+}
+
+async function fetchFeed(feed) {
+  const hit = newsCache.get(feed.id);
+  if (hit && hit.url === feed.url && now() - hit.at < NEWS_TTL) return hit;
+  const entry = { url: feed.url, at: now(), items: [], error: null };
+  const sub = redditSubreddit(feed.url);
+  try {
+    if (sub) {
+      await fetchRedditFeed(sub, entry);
+    } else {
+      let target = feed.url, done = false;
+      for (let hop = 0; hop < 4 && !done; hop++) {
+        const r = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'Worklog feed reader' } });
+        const next = r.headers.get('location');
+        if (r.status >= 300 && r.status < 400 && next) { target = await checkFeedUrl(new URL(next, target).href); continue; }
+        if (!r.ok) throw new Error(`The site answered ${r.status}`);
+        entry.items = parseFeed(await r.text());
+        if (!entry.items.length) throw new Error('No headlines found');
+        done = true;
+      }
+      if (!done) throw new Error('Too many redirects');
+    }
+  } catch (e) { entry.error = e.message || 'Could not load this source'; }
+  newsCache.set(feed.id, entry);
+  return entry;
+}
+
+async function newsFor(uid) {
+  const active = db.prepare('SELECT * FROM feeds WHERE user_id = ? AND enabled = 1 ORDER BY id').all(uid);
+  const entries = await Promise.all(active.map((f) => fetchFeed(f)));
+  const sources = active.map((f, i) => ({ id: f.id, name: f.name, topic: f.topic, error: entries[i].error, fetchedAt: entries[i].at }));
+  const items = active.flatMap((f, i) => entries[i].items.map((it) => ({ ...it, source: f.name, topic: f.topic, feedId: f.id })));
+  items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  return { sources, items: items.slice(0, 60) };
+}
+
 // ---------- Routes ----------
 async function api(req, res, url) {
   const m = req.method;
@@ -533,14 +613,41 @@ async function api(req, res, url) {
 
   if (p === '/api/state' && m === 'GET') return send(res, 200, getState(uid));
 
+  // News sources
+  if (p === '/api/feeds' && m === 'GET') return send(res, 200, db.prepare('SELECT id, name, url, topic, enabled FROM feeds WHERE user_id = ? ORDER BY id').all(uid).map((f) => ({ ...f, enabled: !!f.enabled })));
+  if (p === '/api/feeds' && m === 'POST') {
+    const b = await readBody(req);
+    const name = cleanText(b.name, 60); need(name, 'Name is required');
+    need(FEED_TOPICS.includes(b.topic), 'Pick a topic');
+    const url = await checkFeedUrl(b.url);
+    const r = db.prepare('INSERT INTO feeds (user_id, name, url, topic, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(uid, name, url, b.topic, now());
+    return send(res, 201, { id: Number(r.lastInsertRowid) });
+  }
+  if ((mm = p.match(/^\/api\/feeds\/(\d+)$/))) {
+    const id = Number(mm[1]);
+    const feed = db.prepare('SELECT * FROM feeds WHERE id = ? AND user_id = ?').get(id, uid);
+    need(feed, 'Source not found');
+    if (m === 'PATCH') {
+      const b = await readBody(req);
+      db.prepare('UPDATE feeds SET enabled = ? WHERE id = ? AND user_id = ?').run('enabled' in b ? (b.enabled ? 1 : 0) : feed.enabled, id, uid);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'DELETE') {
+      db.prepare('DELETE FROM feeds WHERE id = ? AND user_id = ?').run(id, uid);
+      newsCache.delete(id);
+      return send(res, 200, { ok: true });
+    }
+  }
+  if (p === '/api/news' && m === 'GET') return send(res, 200, await newsFor(uid));
+
   // Clients
   if (p === '/api/clients' && m === 'POST') {
     const b = await readBody(req);
     const name = cleanText(b.name, 100); need(name, 'Name is required');
     const parent = b.parent_id ? Number(b.parent_id) : null;
     if (parent) need(clientOwned(parent, uid), 'Parent client not found');
-    const r = db.prepare('INSERT INTO clients (user_id, name, parent_id, color, rate, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(uid, name, parent, cleanColor(b.color), b.rate === '' || b.rate == null ? null : Number(b.rate), now());
+    const r = db.prepare('INSERT INTO clients (user_id, name, parent_id, color, rate, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(uid, name, parent, cleanColor(b.color), b.rate === '' || b.rate == null ? null : Number(b.rate), CLIENT_STATUSES.includes(b.status) ? b.status : 'active', now());
     return send(res, 201, { id: Number(r.lastInsertRowid) });
   }
   if ((mm = p.match(/^\/api\/clients\/(\d+)$/))) {
@@ -556,12 +663,13 @@ async function api(req, res, url) {
         let walk = parent;
         while (walk) { need(walk !== id, 'A client cannot sit under its own sub-client'); walk = db.prepare('SELECT parent_id FROM clients WHERE id = ?').get(walk)?.parent_id; }
       }
-      db.prepare('UPDATE clients SET name = ?, parent_id = ?, color = ?, rate = ?, archived = ? WHERE id = ? AND user_id = ?').run(
+      db.prepare('UPDATE clients SET name = ?, parent_id = ?, color = ?, rate = ?, archived = ?, status = ? WHERE id = ? AND user_id = ?').run(
         'name' in b ? (cleanText(b.name, 100) || cur.name) : cur.name,
         parent,
         'color' in b ? cleanColor(b.color) : cur.color,
         'rate' in b ? (b.rate === '' || b.rate == null ? null : Number(b.rate)) : cur.rate,
         'archived' in b ? (b.archived ? 1 : 0) : cur.archived,
+        'status' in b ? (CLIENT_STATUSES.includes(b.status) ? b.status : cur.status) : cur.status,
         id, uid);
       return send(res, 200, { ok: true });
     }

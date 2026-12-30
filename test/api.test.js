@@ -381,3 +381,21 @@ test('task status: done stops the timer and keeps the hours; undo restores the s
   assert.strictEqual(st.data.tasks.find((t) => t.id === id).status, 'todo');
   assert.strictEqual((await req('POST', `/api/tasks/${id}/status`, { status: 'nope' })).status, 400);
 });
+
+test('projects carry a status, and news sources reject local addresses', async () => {
+  const st = (await req('GET', '/api/state')).data;
+  const fl = st.clients.find((c) => c.name === 'Freelance');
+  const made = await req('POST', '/api/clients', { name: 'Status test', parent_id: fl.id, status: 'paused' });
+  assert.strictEqual(made.status, 201);
+  assert.strictEqual((await req('GET', '/api/state')).data.clients.find((c) => c.id === made.data.id).status, 'paused');
+  assert.strictEqual((await req('PATCH', `/api/clients/${made.data.id}`, { status: 'idea' })).status, 200);
+  assert.strictEqual((await req('GET', '/api/state')).data.clients.find((c) => c.id === made.data.id).status, 'idea');
+  await req('DELETE', `/api/clients/${made.data.id}`);
+
+  assert.strictEqual((await req('POST', '/api/feeds', { name: 'x', url: 'http://127.0.0.1/feed', topic: 'Tech' })).status, 400);
+  assert.strictEqual((await req('POST', '/api/feeds', { name: 'x', url: 'file:///etc/passwd', topic: 'Tech' })).status, 400);
+  assert.strictEqual((await req('POST', '/api/feeds', { name: 'x', url: 'https://example.com/feed', topic: 'Nope' })).status, 400);
+  const news = await req('GET', '/api/news');
+  assert.strictEqual(news.status, 200);
+  assert.ok(Array.isArray(news.data.items));
+});
